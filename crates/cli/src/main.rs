@@ -29,6 +29,10 @@ struct Cli {
 
     #[arg(short, long)]
     model: Option<String>,
+
+    /// Open interactive model selection dropdown from configured providers
+    #[arg(short = 's', long)]
+    select_model: bool,
 }
 
 #[derive(Subcommand, Debug)]
@@ -39,7 +43,11 @@ enum Commands {
         provider: Option<String>,
         #[arg(short, long)]
         model: Option<String>,
+        #[arg(short = 's', long)]
+        select_model: bool,
     },
+    /// Interactive dropdown to select active model from configured providers
+    Model,
     /// Launch full-screen Ratatui codebase graph & relationship dashboard
     Dashboard,
     /// List configured providers and their capabilities
@@ -112,8 +120,8 @@ enum ConfigAction {
     SetKey { provider: String, key: String },
     /// Set the default provider
     SetProvider { provider: String },
-    /// Set the default model
-    SetModel { model: String },
+    /// Set the default model (opens interactive dropdown if omitted)
+    SetModel { model: Option<String> },
 }
 
 fn open_graph() -> anyhow::Result<(Arc<Storage>, Arc<CodebaseGraph>)> {
@@ -141,7 +149,20 @@ async fn main() -> anyhow::Result<()> {
     let mut config = Config::load();
 
     match cli.command {
-        Some(Commands::Repl { provider, model }) => {
+        Some(Commands::Model) => {
+            if let Some(selected) = tui::select_model_dialog(&mut config)? {
+                println!(
+                    "[done] Selected model '{}' from provider '{}' as active default.",
+                    selected.model_id, selected.provider
+                );
+            } else {
+                println!("Model selection cancelled.");
+            }
+        }
+        Some(Commands::Repl { provider, model, select_model }) => {
+            if select_model || cli.select_model {
+                let _ = tui::select_model_dialog(&mut config)?;
+            }
             run_interactive_repl(provider, model, &mut config).await?;
         }
         Some(Commands::Dashboard) => {
@@ -279,9 +300,20 @@ async fn main() -> anyhow::Result<()> {
                 println!("Default provider set to '{}'", provider);
             }
             ConfigAction::SetModel { model } => {
-                config.default_model = Some(model.clone());
+                let chosen_model = match model {
+                    Some(m) if !m.trim().is_empty() => m,
+                    _ => {
+                        if let Some(selected) = tui::select_model_dialog(&mut config)? {
+                            selected.model_id
+                        } else {
+                            println!("Model selection cancelled.");
+                            return Ok(());
+                        }
+                    }
+                };
+                config.default_model = Some(chosen_model.clone());
                 config.save()?;
-                println!("Default model set to '{}'", model);
+                println!("Default model set to '{}'", chosen_model);
             }
         },
         Some(Commands::Index) => {
@@ -456,6 +488,9 @@ async fn main() -> anyhow::Result<()> {
             run_agent(prompt, provider, model, &mut config).await?;
         }
         None => {
+            if cli.select_model {
+                let _ = tui::select_model_dialog(&mut config)?;
+            }
             if let Some(prompt) = cli.prompt {
                 run_agent(prompt, cli.provider, cli.model, &mut config).await?;
             } else {

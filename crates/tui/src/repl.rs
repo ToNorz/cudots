@@ -22,7 +22,7 @@ use ratatui::{
     style::{Modifier, Style},
     text::{Line, Span},
     widgets::{
-        Block, BorderType, Borders, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState,
+        Block, BorderType, Borders, Clear, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState,
         Wrap,
     },
     Frame, Terminal,
@@ -197,6 +197,9 @@ pub struct ReplSession {
     auto_scroll: bool,
     spinner_idx: usize,
     last_tick: Instant,
+    show_model_picker: bool,
+    model_picker_index: usize,
+    configured_models: Vec<crate::model_picker::ModelOption>,
 }
 
 impl ReplSession {
@@ -237,6 +240,12 @@ impl ReplSession {
         });
 
         let mut chat_entries = Vec::new();
+        let configured_models = crate::model_picker::get_configured_models(&config);
+        let model_picker_index = configured_models
+            .iter()
+            .position(|m| m.model_id == model)
+            .unwrap_or(0);
+
         let (total_nodes, total_files) = match graph.get_project_overview() {
             Ok(o) => (o.total_nodes, o.total_files),
             Err(_) => (0, 0),
@@ -275,6 +284,9 @@ impl ReplSession {
             auto_scroll: true,
             spinner_idx: 0,
             last_tick: Instant::now(),
+            show_model_picker: false,
+            model_picker_index,
+            configured_models,
         })
     }
 
@@ -595,6 +607,38 @@ impl ReplSession {
         key: KeyEvent,
         prompt_tx: &tokio::sync::mpsc::UnboundedSender<String>,
     ) -> Result<bool> {
+        // Model Picker Interception
+        if self.show_model_picker {
+            match key.code {
+                KeyCode::Esc | KeyCode::Char('q') => {
+                    self.show_model_picker = false;
+                    return Ok(false);
+                }
+                KeyCode::Up | KeyCode::Char('k') => {
+                    self.model_picker_index = self.model_picker_index.saturating_sub(1);
+                    return Ok(false);
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    if !self.configured_models.is_empty()
+                        && self.model_picker_index + 1 < self.configured_models.len()
+                    {
+                        self.model_picker_index += 1;
+                    }
+                    return Ok(false);
+                }
+                KeyCode::Enter => {
+                    if let Some(chosen) = self.configured_models.get(self.model_picker_index).cloned() {
+                        self.switch_to_model(&chosen);
+                    }
+                    self.show_model_picker = false;
+                    return Ok(false);
+                }
+                _ => {
+                    return Ok(false);
+                }
+            }
+        }
+
         // Global Keybindings
         if key.modifiers.contains(KeyModifiers::CONTROL) {
             match key.code {
@@ -603,6 +647,10 @@ impl ReplSession {
                 }
                 KeyCode::Char('p') => {
                     self.toggle_pause(prompt_tx);
+                    return Ok(false);
+                }
+                KeyCode::Char('m') => {
+                    self.toggle_model_picker();
                     return Ok(false);
                 }
                 KeyCode::Char('u') => {
@@ -642,6 +690,10 @@ impl ReplSession {
             }
             KeyCode::PageDown => {
                 self.scroll_offset = self.scroll_offset.saturating_add(8);
+            }
+            KeyCode::F(2) => {
+                self.toggle_model_picker();
+                return Ok(false);
             }
             KeyCode::Home if key.modifiers.contains(KeyModifiers::SHIFT) => {
                 self.auto_scroll = false;
@@ -815,6 +867,51 @@ impl ReplSession {
             }
             _ => {}
         }
+    }
+
+    fn toggle_model_picker(&mut self) {
+        self.show_model_picker = !self.show_model_picker;
+        if self.show_model_picker {
+            self.configured_models = crate::model_picker::get_configured_models(&self.config);
+            self.model_picker_index = self
+                .configured_models
+                .iter()
+                .position(|m| m.model_id == self.model)
+                .unwrap_or(0);
+        }
+    }
+
+    fn switch_to_model(&mut self, chosen: &crate::model_picker::ModelOption) {
+        if chosen.provider != self.provider_name {
+            match chosen.provider.as_str() {
+                "gemini" => {
+                    if let Some(key) = &self.config.gemini_api_key {
+                        self.provider = Arc::new(GeminiProvider::new(key.clone()));
+                        self.provider_name = "gemini".to_string();
+                    }
+                }
+                "openrouter" => {
+                    if let Some(key) = &self.config.openrouter_api_key {
+                        self.provider = Arc::new(OpenRouterProvider::new(key.clone()));
+                        self.provider_name = "openrouter".to_string();
+                    }
+                }
+                "mistral" => {
+                    if let Some(key) = &self.config.mistral_api_key {
+                        self.provider = Arc::new(MistralProvider::new(key.clone()));
+                        self.provider_name = "mistral".to_string();
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.model = chosen.model_id.clone();
+        self.tracker = TokenTracker::for_model(&self.model);
+        self.chat_entries.push(ChatEntry {
+            entry_type: EntryType::System,
+            content: format!("Switched active model to {} ({})", self.model, self.provider_name),
+            timestamp: current_timestamp(),
+        });
     }
 
     fn toggle_pause(&mut self, prompt_tx: &tokio::sync::mpsc::UnboundedSender<String>) {
@@ -1008,14 +1105,7 @@ impl ReplSession {
             }
             "/model" => {
                 if parts.len() < 2 {
-                    self.chat_entries.push(ChatEntry {
-                        entry_type: EntryType::System,
-                        content: format!(
-                            "Current model: {}\nUsage: /model <model_name>",
-                            self.model
-                        ),
-                        timestamp: current_timestamp(),
-                    });
+                    self.toggle_model_picker();
                 } else {
                     let new_model = parts[1].to_string();
                     self.model = new_model.clone();
@@ -1349,6 +1439,10 @@ impl ReplSession {
         }
 
         self.render_input(frame, layout[idx]);
+
+        if self.show_model_picker {
+            self.render_model_picker_modal(frame, area);
+        }
     }
 
     fn get_matching_commands(&self) -> Vec<&'static SlashCmd> {
@@ -1786,6 +1880,120 @@ impl ReplSession {
         frame.render_widget(p, area);
     }
 
+
+    fn render_model_picker_modal(&self, frame: &mut Frame, area: Rect) {
+        let width = 76.min(area.width.saturating_sub(4));
+        let lines_needed = if self.configured_models.is_empty() {
+            8
+        } else {
+            self.configured_models.len() as u16 + 6
+        };
+        let height = lines_needed.min(area.height.saturating_sub(4));
+
+        let x = (area.width.saturating_sub(width)) / 2;
+        let y = (area.height.saturating_sub(height)) / 2;
+        let modal_area = Rect::new(x, y, width, height);
+
+        frame.render_widget(Clear, modal_area);
+
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
+            .border_style(Style::default().fg(Theme::PRIMARY))
+            .style(Style::default().bg(Theme::PANEL_BG))
+            .title(Span::styled(
+                " Select Model from Configured Providers ",
+                Style::default().fg(Theme::PRIMARY).add_modifier(Modifier::BOLD),
+            ))
+            .title_bottom(Span::styled(
+                " [Up/Down/j/k] Navigate | [Enter] Switch Model | [Esc] Close ",
+                Style::default().fg(Theme::TEXT_DIM),
+            ));
+
+        if self.configured_models.is_empty() {
+            let empty_text = vec![
+                Line::raw(""),
+                Line::from(vec![
+                    Span::styled("  No configured providers available.", Style::default().fg(Theme::WARNING)),
+                ]),
+                Line::from(vec![
+                    Span::styled("  Configure API keys in config or environment variables (e.g., GEMINI_API_KEY).", Style::default().fg(Theme::TEXT_MUTED)),
+                ]),
+            ];
+            let p = Paragraph::new(empty_text).block(block);
+            frame.render_widget(p, modal_area);
+            return;
+        }
+
+        let mut lines = Vec::new();
+        lines.push(Line::raw(""));
+
+        let mut current_provider = "";
+        for (idx, opt) in self.configured_models.iter().enumerate() {
+            if opt.provider != current_provider {
+                current_provider = &opt.provider;
+                let provider_name = match current_provider {
+                    "gemini" => "Google Gemini",
+                    "openrouter" => "OpenRouter",
+                    "mistral" => "Mistral AI",
+                    other => other,
+                };
+                lines.push(Line::from(vec![
+                    Span::styled(
+                        format!("  -- {} -------------------------", provider_name),
+                        Style::default().fg(Theme::PRIMARY_MUTED).add_modifier(Modifier::BOLD),
+                    ),
+                ]));
+            }
+
+            let is_focused = idx == self.model_picker_index;
+            let is_active = opt.model_id == self.model;
+
+            let cursor_str = if is_focused { " > " } else { "   " };
+            let active_badge = if is_active { " [active]" } else { "" };
+
+            let row_style = if is_focused {
+                Style::default()
+                    .fg(Theme::TEXT_BRIGHT)
+                    .bg(Theme::HOVER_BG)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(Theme::TEXT_MAIN)
+            };
+
+            lines.push(Line::from(vec![
+                Span::styled(
+                    cursor_str,
+                    if is_focused {
+                        Style::default().fg(Theme::PRIMARY).bg(Theme::HOVER_BG).add_modifier(Modifier::BOLD)
+                    } else {
+                        Style::default().fg(Theme::TEXT_DIM)
+                    },
+                ),
+                Span::styled(format!("{:<28}", opt.model_id), row_style),
+                Span::styled(
+                    format!(" {}", opt.description),
+                    if is_focused {
+                        Style::default().fg(Theme::PRIMARY_LIGHT).bg(Theme::HOVER_BG)
+                    } else {
+                        Style::default().fg(Theme::TEXT_MUTED)
+                    },
+                ),
+                Span::styled(
+                    active_badge,
+                    if is_focused {
+                        Style::default().fg(Theme::SUCCESS).bg(Theme::HOVER_BG).add_modifier(Modifier::BOLD)
+                    } else {
+                        Style::default().fg(Theme::SUCCESS)
+                    },
+                ),
+            ]));
+        }
+
+        let p = Paragraph::new(lines).block(block);
+        frame.render_widget(p, modal_area);
+    }
+
     fn render_input(&self, frame: &mut Frame, area: Rect) {
         let is_paused = self.is_paused.load(Ordering::SeqCst);
 
@@ -1817,7 +2025,7 @@ impl ReplSession {
         );
 
         let bottom_hint = Span::styled(
-            " [Enter] Send | [Shift+Enter] Newline | [Tab] Complete /cmd | [Ctrl+P] Pause | [Ctrl+C] Exit ",
+            " [Enter] Send | [Shift+Enter] Newline | [/model] Models | [Ctrl+P] Pause | [Ctrl+C] Exit ",
             Style::default().fg(Theme::TEXT_DIM),
         );
 
@@ -1917,6 +2125,9 @@ mod tests {
             auto_scroll: true,
             spinner_idx: 0,
             last_tick: Instant::now(),
+            show_model_picker: false,
+            model_picker_index: 0,
+            configured_models: Vec::new(),
         };
 
         // 1. Test multi-line bracketed paste
