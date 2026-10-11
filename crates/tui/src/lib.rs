@@ -1,4 +1,5 @@
 pub mod dashboard;
+pub mod markdown;
 pub mod repl;
 pub mod theme;
 

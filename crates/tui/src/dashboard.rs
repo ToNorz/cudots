@@ -1,3 +1,4 @@
+use crate::theme::Theme;
 use crossterm::{
     event::{self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode},
     execute,
@@ -7,9 +8,9 @@ use graph::{CodebaseGraph, Node};
 use ratatui::{
     backend::{Backend, CrosstermBackend},
     layout::{Constraint, Direction, Layout},
-    style::{Color, Modifier, Style},
+    style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Wrap},
+    widgets::{Block, BorderType, Borders, List, ListItem, ListState, Paragraph, Wrap},
     Frame, Terminal,
 };
 use std::io;
@@ -89,9 +90,12 @@ fn run_app<B: Backend>(
     graph: Arc<CodebaseGraph>,
 ) -> anyhow::Result<()> {
     let mut app = App::new(graph)?;
+    achievements_loop(terminal, &mut app)
+}
 
+fn achievements_loop<B: Backend>(terminal: &mut Terminal<B>, app: &mut App) -> anyhow::Result<()> {
     loop {
-        terminal.draw(|f| ui(f, &mut app))?;
+        terminal.draw(|f| ui(f, app))?;
 
         if event::poll(std::time::Duration::from_millis(100))? {
             if let Event::Key(key) = event::read()? {
@@ -116,21 +120,27 @@ fn ui(f: &mut Frame, app: &mut App) {
         ])
         .split(f.area());
 
-    // 1. Header
+    // 1. Header with black and deep purple styling (no emojis)
     let title = Paragraph::new(Line::from(vec![
         Span::styled(
-            " CONETS ",
+            " CUNETS ",
             Style::default()
-                .fg(Color::Black)
-                .bg(Color::Cyan)
+                .fg(Theme::DARK_BG)
+                .bg(Theme::PRIMARY)
                 .add_modifier(Modifier::BOLD),
         ),
-        Span::raw(" Codebase Graph Explorer & Relationship Inspector"),
+        Span::styled(" | ", Style::default().fg(Theme::BORDER)),
+        Span::styled(
+            "Codebase Graph Explorer & Relationship Inspector",
+            Style::default().fg(Theme::TEXT_BRIGHT),
+        ),
     ]))
     .block(
         Block::default()
             .borders(Borders::ALL)
-            .border_style(Style::default().fg(Color::Cyan)),
+            .border_type(BorderType::Rounded)
+            .border_style(Style::default().fg(Theme::BORDER))
+            .style(Style::default().bg(Theme::DARK_BG)),
     );
     f.render_widget(title, chunks[0]);
 
@@ -146,11 +156,11 @@ fn ui(f: &mut Frame, app: &mut App) {
         .iter()
         .map(|node| {
             let kind_color = match node.kind.to_string().as_str() {
-                "Function" => Color::Green,
-                "Struct" => Color::Yellow,
-                "File" => Color::Blue,
-                "Module" => Color::Magenta,
-                _ => Color::White,
+                "Function" => Theme::SUCCESS,
+                "Struct" => Theme::PRIMARY,
+                "File" => Theme::INFO,
+                "Module" => Theme::PRIMARY_DARK,
+                _ => Theme::TEXT_MUTED,
             };
 
             let line = Line::from(vec![
@@ -158,7 +168,7 @@ fn ui(f: &mut Frame, app: &mut App) {
                     format!("[{:<8}] ", node.kind.to_string()),
                     Style::default().fg(kind_color),
                 ),
-                Span::raw(&node.name),
+                Span::styled(&node.name, Style::default().fg(Theme::TEXT_MAIN)),
             ]);
             ListItem::new(line)
         })
@@ -169,14 +179,17 @@ fn ui(f: &mut Frame, app: &mut App) {
             Block::default()
                 .title(format!(" Indexed Nodes ({}) ", app.nodes.len()))
                 .borders(Borders::ALL)
-                .border_style(Style::default().fg(Color::Yellow)),
+                .border_type(BorderType::Rounded)
+                .border_style(Style::default().fg(Theme::BORDER))
+                .style(Style::default().bg(Theme::PANEL_BG)),
         )
         .highlight_style(
             Style::default()
-                .bg(Color::DarkGray)
+                .bg(Theme::SURFACE)
+                .fg(Theme::PRIMARY_LIGHT)
                 .add_modifier(Modifier::BOLD),
         )
-        .highlight_symbol("▶ ");
+        .highlight_symbol("> ");
 
     f.render_stateful_widget(list, main_chunks[0], &mut app.list_state);
 
@@ -194,90 +207,128 @@ fn ui(f: &mut Frame, app: &mut App) {
                 Span::styled(
                     "Symbol:   ",
                     Style::default()
-                        .fg(Color::Cyan)
+                        .fg(Theme::PRIMARY)
                         .add_modifier(Modifier::BOLD),
                 ),
                 Span::styled(
                     &selected.name,
                     Style::default()
-                        .fg(Color::White)
+                        .fg(Theme::TEXT_BRIGHT)
                         .add_modifier(Modifier::BOLD),
                 ),
             ]),
             Line::from(vec![
-                Span::styled("Kind:     ", Style::default().fg(Color::Cyan)),
-                Span::raw(selected.kind.to_string()),
+                Span::styled("Kind:     ", Style::default().fg(Theme::PRIMARY_MUTED)),
+                Span::styled(
+                    selected.kind.to_string(),
+                    Style::default().fg(Theme::TEXT_MAIN),
+                ),
             ]),
             Line::from(vec![
-                Span::styled("Path:     ", Style::default().fg(Color::Cyan)),
-                Span::raw(format!("{}:{:?}", selected.path, selected.start_line)),
+                Span::styled("Path:     ", Style::default().fg(Theme::PRIMARY_MUTED)),
+                Span::styled(
+                    format!("{}:{:?}", selected.path, selected.start_line),
+                    Style::default().fg(Theme::TEXT_MAIN),
+                ),
             ]),
             Line::from(vec![
-                Span::styled("Node ID:  ", Style::default().fg(Color::Cyan)),
-                Span::raw(&selected.id),
+                Span::styled("Node ID:  ", Style::default().fg(Theme::PRIMARY_MUTED)),
+                Span::styled(&selected.id, Style::default().fg(Theme::TEXT_DIM)),
             ]),
             Line::from(""),
             Line::from(Span::styled(
                 "--- Callers (Incoming Edges) ---",
-                Style::default().fg(Color::Green),
+                Style::default()
+                    .fg(Theme::PRIMARY)
+                    .add_modifier(Modifier::BOLD),
             )),
         ];
 
         if callers.is_empty() {
-            lines.push(Line::from("  (No direct callers recorded in graph)"));
+            lines.push(Line::from(Span::styled(
+                "  (No direct callers recorded in graph)",
+                Style::default().fg(Theme::TEXT_DIM),
+            )));
         } else {
             for c in callers {
-                lines.push(Line::from(format!(
-                    "  ← {} ({}) at {}:{:?}",
-                    c.name,
-                    c.kind.to_string(),
-                    c.path,
-                    c.start_line
-                )));
+                lines.push(Line::from(vec![
+                    Span::styled("  <- ", Style::default().fg(Theme::PRIMARY_MUTED)),
+                    Span::styled(
+                        format!(
+                            "{} ({}) at {}:{:?}",
+                            c.name,
+                            c.kind.to_string(),
+                            c.path,
+                            c.start_line
+                        ),
+                        Style::default().fg(Theme::TEXT_MAIN),
+                    ),
+                ]));
             }
         }
 
         lines.push(Line::from(""));
         lines.push(Line::from(Span::styled(
             "--- Callees (Outgoing Edges) ---",
-            Style::default().fg(Color::Yellow),
+            Style::default()
+                .fg(Theme::INFO)
+                .add_modifier(Modifier::BOLD),
         )));
 
         if callees.is_empty() {
-            lines.push(Line::from("  (No direct callees recorded in graph)"));
+            lines.push(Line::from(Span::styled(
+                "  (No direct callees recorded in graph)",
+                Style::default().fg(Theme::TEXT_DIM),
+            )));
         } else {
             for c in callees {
-                lines.push(Line::from(format!(
-                    "  → {} ({}) at {}:{:?}",
-                    c.name,
-                    c.kind.to_string(),
-                    c.path,
-                    c.start_line
-                )));
+                lines.push(Line::from(vec![
+                    Span::styled("  -> ", Style::default().fg(Theme::INFO)),
+                    Span::styled(
+                        format!(
+                            "{} ({}) at {}:{:?}",
+                            c.name,
+                            c.kind.to_string(),
+                            c.path,
+                            c.start_line
+                        ),
+                        Style::default().fg(Theme::TEXT_MAIN),
+                    ),
+                ]));
             }
         }
 
         lines.push(Line::from(""));
         lines.push(Line::from(Span::styled(
             "--- Impacted Dependencies (Reverse Graph BFS) ---",
-            Style::default().fg(Color::Magenta),
+            Style::default()
+                .fg(Theme::WARNING)
+                .add_modifier(Modifier::BOLD),
         )));
 
         if impacted.is_empty() {
-            lines.push(Line::from("  No dependent symbols or modules"));
+            lines.push(Line::from(Span::styled(
+                "  No dependent symbols or modules",
+                Style::default().fg(Theme::TEXT_DIM),
+            )));
         } else {
             for imp in impacted.iter().take(8) {
-                lines.push(Line::from(format!(
-                    "  • {} ({})",
-                    imp.name,
-                    imp.kind.to_string()
-                )));
+                lines.push(Line::from(vec![
+                    Span::styled("  * ", Style::default().fg(Theme::WARNING)),
+                    Span::styled(
+                        format!("{} ({})", imp.name, imp.kind.to_string()),
+                        Style::default().fg(Theme::TEXT_MAIN),
+                    ),
+                ]));
             }
         }
 
         lines
     } else {
-        vec![Line::from("No node selected")]
+        vec![Line::from(Span::styled(
+            "No node selected",
+            Style::default().fg(Theme::TEXT_DIM),
+        ))]
     };
 
     let details_panel = Paragraph::new(details_text)
@@ -285,28 +336,32 @@ fn ui(f: &mut Frame, app: &mut App) {
             Block::default()
                 .title(" Node Relationships & Impact ")
                 .borders(Borders::ALL)
-                .border_style(Style::default().fg(Color::Green)),
+                .border_type(BorderType::Rounded)
+                .border_style(Style::default().fg(Theme::BORDER))
+                .style(Style::default().bg(Theme::PANEL_BG)),
         )
         .wrap(Wrap { trim: true });
 
     f.render_widget(details_panel, main_chunks[1]);
 
-    // 3. Footer
+    // 3. Footer with keybindings hints (no emojis)
     let footer = Paragraph::new(Line::from(vec![
         Span::styled(
-            " [↑/k] Up  [↓/j] Down ",
-            Style::default().fg(Color::Black).bg(Color::White),
+            " [Up/k] Up | [Down/j] Down ",
+            Style::default().fg(Theme::TEXT_MAIN).bg(Theme::SURFACE),
         ),
         Span::raw("  "),
         Span::styled(
             " [q/Esc] Exit Dashboard ",
-            Style::default().fg(Color::Black).bg(Color::Red),
+            Style::default().fg(Theme::TEXT_MAIN).bg(Theme::SURFACE),
         ),
     ]))
     .block(
         Block::default()
             .borders(Borders::ALL)
-            .border_style(Style::default().fg(Color::DarkGray)),
+            .border_type(BorderType::Rounded)
+            .border_style(Style::default().fg(Theme::BORDER))
+            .style(Style::default().bg(Theme::DARK_BG)),
     );
     f.render_widget(footer, chunks[2]);
 }

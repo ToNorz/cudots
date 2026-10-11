@@ -2109,6 +2109,7 @@ dependencies = [
  "storage",
  "tokio",
  "tools",
+ "verification",
 ]
 
 [[package]]

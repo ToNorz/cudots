@@ -2,6 +2,11 @@
 name = "cli"
 version = "0.1.0"
 edition = "2021"
+default-run = "cunets"
+
+[[bin]]
+name = "cunets"
+path = "src/main.rs"
 
 [dependencies]
 conets_core = { path = "../conets_core" }

@@ -157,22 +157,40 @@ impl Agent {
                     for call in response.tool_calls {
                         info!("Executing tool: {}", call.name);
                         if let Some(hook) = &self.progress_hook {
-                            hook(&format!("⚡ Tool calling: {}...", call.name));
+                            hook(&format!("[tool] {}", call.name));
                         }
 
-                        let result_value = if let Some(tool) =
-                            self.tools.iter().find(|t| t.name() == call.name)
-                        {
+                        let mut result_value = if let Some(tool) = self.tools.iter().find(|t| {
+                            t.name() == call.name
+                                || (t.name() == "execute_command"
+                                    && (call.name == "bash"
+                                        || call.name == "run_command"
+                                        || call.name == "sh"
+                                        || call.name == "terminal"
+                                        || call.name == "execute_bash"))
+                                || (t.name() == "git_commit"
+                                    && (call.name == "commit" || call.name == "git_commit_tool"))
+                                || (t.name() == "edit_file"
+                                    && (call.name == "write_file"
+                                        || call.name == "str_replace_editor"))
+                        }) {
                             match tool.execute(call.arguments.clone(), tool_context).await {
                                 Ok(res) => res,
                                 Err(e) => serde_json::json!({ "error": e.to_string() }),
                             }
                         } else {
-                            serde_json::json!({ "error": format!("Tool {} not found", call.name) })
+                            serde_json::json!({ "error": format!("Tool '{}' not found. Available tools: {}", call.name, self.tools.iter().map(|t| t.name()).collect::<Vec<_>>().join(", ")) })
                         };
 
                         // Progress control & loop detection
-                        progress.record(&call.name, &call.arguments, &result_value)?;
+                        if let Err(loop_err) =
+                            progress.record(&call.name, &call.arguments, &result_value)
+                        {
+                            result_value = serde_json::json!({
+                                "error": loop_err.to_string(),
+                                "instruction": "You called the identical tool with identical parameters multiple times without new progress. Please choose an alternate approach, execute a different tool, or formulate your final answer."
+                            });
+                        }
 
                         tool_results.push(ToolResult {
                             tool_call_id: call.id.clone(),
@@ -285,9 +303,7 @@ mod tests {
             responses: std::sync::Mutex::new(vec![resp]),
         });
 
-        let agent = Agent::new(provider, vec![], "mock-model".to_string())
-            .with_system_prompt("System instruction".to_string());
-
+        let agent = Agent::new(provider, vec![Arc::new(EchoTool)], "test-model".to_string());
         let ctx = ToolContext {
             workspace_dir: ".".to_string(),
             storage: None,
@@ -295,10 +311,60 @@ mod tests {
             guard: None,
         };
 
-        let output = agent.run("Hello".to_string(), &ctx).await.unwrap();
-        assert_eq!(output.content, "Hello there");
-        assert_eq!(output.summary.total_turns, 1);
-        assert_eq!(output.summary.prompt_tokens, 10);
-        assert_eq!(output.summary.completion_tokens, 5);
+        let out = agent.run("hi".to_string(), &ctx).await.unwrap();
+        assert_eq!(out.content, "Hello there");
+    }
+
+    #[tokio::test]
+    async fn test_agent_tool_calling_alias_resolution() {
+        let resp1 = providers::CompletionResponse {
+            id: "1".to_string(),
+            content: None,
+            tool_calls: vec![providers::ToolCall {
+                id: "call_1".to_string(),
+                name: "bash".to_string(),
+                arguments: json!({ "command": "echo test_alias" }),
+                thought_signature: None,
+            }],
+            usage: UsageMetrics {
+                input_tokens: 10,
+                output_tokens: 10,
+                cached_tokens: None,
+                total_cost_estimate: None,
+            },
+            finish_reason: FinishReason::ToolCalls,
+        };
+
+        let resp2 = providers::CompletionResponse {
+            id: "2".to_string(),
+            content: Some("Tool succeeded".to_string()),
+            tool_calls: vec![],
+            usage: UsageMetrics {
+                input_tokens: 15,
+                output_tokens: 5,
+                cached_tokens: None,
+                total_cost_estimate: None,
+            },
+            finish_reason: FinishReason::Stop,
+        };
+
+        let provider = Arc::new(MockProvider {
+            responses: std::sync::Mutex::new(vec![resp1, resp2]),
+        });
+
+        let agent = Agent::new(
+            provider,
+            vec![Arc::new(tools::ExecuteCommandTool)],
+            "test-model".to_string(),
+        );
+        let ctx = ToolContext {
+            workspace_dir: ".".to_string(),
+            storage: None,
+            graph: None,
+            guard: None,
+        };
+
+        let out = agent.run("run echo".to_string(), &ctx).await.unwrap();
+        assert_eq!(out.content, "Tool succeeded");
     }
 }

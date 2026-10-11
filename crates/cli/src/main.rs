@@ -15,7 +15,7 @@ use storage::Storage;
 use tools::{default_tools, Tool, ToolContext};
 
 #[derive(Parser, Debug)]
-#[command(name = "conets")]
+#[command(name = "cunets")]
 #[command(about = "Terminal-native AI coding harness", long_about = None)]
 struct Cli {
     #[command(subcommand)]
@@ -49,7 +49,7 @@ enum Commands {
         #[arg(short, long)]
         provider: Option<String>,
     },
-    /// Manage Conets configuration
+    /// Manage Cunets configuration
     Config {
         #[command(subcommand)]
         action: ConfigAction,
@@ -117,11 +117,17 @@ enum ConfigAction {
 }
 
 fn open_graph() -> anyhow::Result<(Arc<Storage>, Arc<CodebaseGraph>)> {
-    let conets_dir = Path::new(".conets");
-    if !conets_dir.exists() {
-        fs::create_dir_all(conets_dir)?;
+    let cunets_dir = if Path::new(".cunets").exists() {
+        Path::new(".cunets")
+    } else if Path::new(".conets").exists() {
+        Path::new(".conets")
+    } else {
+        Path::new(".cunets")
+    };
+    if !cunets_dir.exists() {
+        fs::create_dir_all(cunets_dir)?;
     }
-    let db_path = conets_dir.join("graph.db");
+    let db_path = cunets_dir.join("graph.db");
     let storage = Arc::new(Storage::open(db_path)?);
     let graph = Arc::new(CodebaseGraph::new(storage.clone()));
     Ok((storage, graph))
@@ -229,7 +235,7 @@ async fn main() -> anyhow::Result<()> {
         }
         Some(Commands::Config { action }) => match action {
             ConfigAction::Show => {
-                println!("Conets Configuration:");
+                println!("Cunets Configuration:");
                 println!("---------------------");
                 println!(
                     "Default Provider: {}",
@@ -285,7 +291,7 @@ async fn main() -> anyhow::Result<()> {
             let start = std::time::Instant::now();
             let stats = indexer.index_workspace(Path::new("."))?;
             let duration = start.elapsed();
-            println!("✓ Indexing complete in {:.2?}", duration);
+            println!("[done] Indexing complete in {:.2?}", duration);
             println!("  Files scanned: {}", stats.files_scanned);
             println!("  Files indexed: {}", stats.files_indexed);
             println!("  Files skipped: {}", stats.files_skipped);
@@ -501,7 +507,7 @@ fn print_providers(config: &Config) {
         if config.gemini_api_key.is_some() {
             "Configured (Native Tool Calling, Fast inference)"
         } else {
-            "Not configured (Run `conets config set-key gemini <KEY>` or set GEMINI_API_KEY)"
+            "Not configured (Run `cunets config set-key gemini <KEY>` or set GEMINI_API_KEY)"
         }
     );
     println!(
@@ -509,17 +515,27 @@ fn print_providers(config: &Config) {
         if config.openrouter_api_key.is_some() {
             "Configured (Multi-model routing, Native Tool Calling)"
         } else {
-            "Not configured (Run `conets config set-key openrouter <KEY>` or set OPENROUTER_API_KEY)"
+            "Not configured (Run `cunets config set-key openrouter <KEY>` or set OPENROUTER_API_KEY)"
         }
     );
     println!(
         "• Mistral API:   {}",
-        if config.mistral_api_key.is_some() {
-            "Configured (Native Tool Calling, Code models)"
+        if config.mistral_api_key.is_empty_or_none() {
+            "Not configured (Run `cunets config set-key mistral <KEY>` or set MISTRAL_API_KEY)"
         } else {
-            "Not configured (Run `conets config set-key mistral <KEY>` or set MISTRAL_API_KEY)"
+            "Configured (Native Tool Calling, Code models)"
         }
     );
+}
+
+trait ConfigExt {
+    fn is_empty_or_none(&self) -> bool;
+}
+
+impl ConfigExt for Option<String> {
+    fn is_empty_or_none(&self) -> bool {
+        self.as_ref().map_or(true, |s| s.is_empty())
+    }
 }
 
 fn prompt_for_key(provider_name: &str) -> anyhow::Result<String> {
@@ -685,7 +701,7 @@ async fn run_agent(
         default_tools()
     };
 
-    let system_prompt = "You are Conets, a terminal-native Rust AI coding agent.\n\
+    let system_prompt = "You are Cunets, a terminal-native Rust AI coding agent.\n\
         PRIMARY DIRECTIVES:\n\
         - CONVERSATIONAL GREETINGS & PLEASANTRIES: For simple greetings (e.g., 'hey', 'hello', 'hi'), casual chat, or general questions about what you are, respond DIRECTLY and CONCISELY in a single turn without calling any tools.\n\
         - TOOL USAGE: Invoke tools ONLY when the user explicitly or implicitly requests navigating, inspecting, analyzing, building, testing, or modifying code.\n\
@@ -695,6 +711,9 @@ async fn run_agent(
           3. Make precise, surgical modifications using `apply_patch`, or `edit_file`/`create_file` when needed.\n\
           4. Verify modifications with `run_build` or `run_tests`, and inspect changes using `inspect_git_status` or `inspect_diff`.\n\
           5. Analyze dependencies and impact using `analyze_impact`.\n\
+          6. GIT COMMITS & CO-AUTHORING: When creating git commits (or suggesting git commands for GitHub or other platforms), use the `git_commit` tool or git commands with clear, conventional messages. ALWAYS append the Cunets co-author trailer:\n\
+             Co-authored-by: Cunets <195321707+Cunets@users.noreply.github.com>\n\
+          7. RAW COMMANDS: Use `execute_command` to execute raw terminal/shell commands in the workspace when needed.\n\
         - MINIMAL EXECUTION: Execute only the minimal required tools to fulfill the user's intent. Do NOT run exploratory file searches when not requested.".to_string();
 
     let agent = Agent::new(provider, tools, model.clone())
@@ -711,7 +730,7 @@ async fn run_agent(
         guard: Some(guard),
     };
 
-    println!("--- Conets Agent Session ---");
+    println!("--- Cunets Agent Session ---");
     println!("Provider: {}", provider_name);
     println!("Model:    {}", model);
     println!("Prompt:   {}", prompt);

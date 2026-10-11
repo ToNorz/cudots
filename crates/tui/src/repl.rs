@@ -41,14 +41,90 @@ use std::{
 use storage::Storage;
 use tools::{default_tools, Tool, ToolContext};
 
+use crate::markdown::MarkdownRenderer;
 use crate::theme::Theme;
 
+// Clean braille spinner frames (geometric characters, no emojis)
 const SPINNER_FRAMES: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+
+// Slash command definition for autocompletion
+struct SlashCmd {
+    name: &'static str,
+    description: &'static str,
+}
+
+const SLASH_COMMANDS: &[SlashCmd] = &[
+    SlashCmd {
+        name: "/help",
+        description: "Show available commands",
+    },
+    SlashCmd {
+        name: "/git",
+        description: "Git commands & commit (/git status, /git commit <msg>, /git log)",
+    },
+    SlashCmd {
+        name: "/run",
+        description: "Run raw terminal command in workspace (/run <cmd>)",
+    },
+    SlashCmd {
+        name: "/clear",
+        description: "Clear conversation viewport",
+    },
+    SlashCmd {
+        name: "/model",
+        description: "Switch active AI model (/model <name>)",
+    },
+    SlashCmd {
+        name: "/provider",
+        description: "Switch provider (/provider gemini|openrouter|mistral)",
+    },
+    SlashCmd {
+        name: "/stats",
+        description: "Show token and cost statistics",
+    },
+    SlashCmd {
+        name: "/cost",
+        description: "Show detailed session cost metrics",
+    },
+    SlashCmd {
+        name: "/graph",
+        description: "Show codebase graph metrics",
+    },
+    SlashCmd {
+        name: "/dashboard",
+        description: "Open full-screen graph explorer",
+    },
+    SlashCmd {
+        name: "/index",
+        description: "Re-index workspace files and graph",
+    },
+    SlashCmd {
+        name: "/pause",
+        description: "Pause agent (queue incoming prompts)",
+    },
+    SlashCmd {
+        name: "/resume",
+        description: "Resume agent and process queue",
+    },
+    SlashCmd {
+        name: "/queue",
+        description: "List pending queued prompts",
+    },
+    SlashCmd {
+        name: "/clear-queue",
+        description: "Clear all pending queued prompts",
+    },
+    SlashCmd {
+        name: "/exit",
+        description: "Exit Cunets",
+    },
+];
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum AgentStatus {
     Idle,
     Reasoning,
+    Writing,
     ExecutingTool(String),
     Paused,
 }
@@ -68,6 +144,17 @@ pub struct ChatEntry {
     pub entry_type: EntryType,
     pub content: String,
     pub timestamp: String,
+}
+
+#[derive(Debug, Clone)]
+struct StreamingState {
+    full_content: String,
+    displayed_chars: usize,
+    chunk_size: usize,
+    timestamp: String,
+    tokens: u32,
+    cost: f64,
+    duration_ms: u64,
 }
 
 pub enum UiEvent {
@@ -99,6 +186,7 @@ pub struct ReplSession {
     // Interactive TUI State
     chat_entries: Vec<ChatEntry>,
     message_queue: VecDeque<String>,
+    streaming_response: Option<StreamingState>,
     input_buffer: String,
     cursor_position: usize,
     history: Vec<String>,
@@ -124,7 +212,7 @@ impl ReplSession {
         let tools = default_tools();
         let tracker = TokenTracker::for_model(&model);
 
-        let system_prompt = "You are Conets, a terminal-native Rust AI coding agent.\n\
+        let system_prompt = "You are Cunets, a terminal-native Rust AI coding agent.\n\
             PRIMARY DIRECTIVES:\n\
             - CONVERSATIONAL GREETINGS & PLEASANTRIES: For simple greetings (e.g., 'hey', 'hello', 'hi'), casual chat, or general questions about what you are, respond DIRECTLY and CONCISELY in a single turn without calling any tools.\n\
             - TOOL USAGE: Invoke tools ONLY when the user explicitly or implicitly requests navigating, inspecting, analyzing, building, testing, or modifying code.\n\
@@ -134,6 +222,9 @@ impl ReplSession {
               3. Make precise, surgical modifications using `apply_patch`, or `edit_file`/`create_file` when needed.\n\
               4. Verify modifications with `run_build` or `run_tests`, and inspect changes using `inspect_git_status` or `inspect_diff`.\n\
               5. Analyze dependencies and impact using `analyze_impact`.\n\
+              6. GIT COMMITS & CO-AUTHORING: When creating git commits (or suggesting git commands for GitHub or other platforms), use the `git_commit` tool or git commands with clear, conventional messages. ALWAYS append the Cunets co-author trailer:\n\
+                 Co-authored-by: Cunets <195321707+Cunets@users.noreply.github.com>\n\
+              7. RAW COMMANDS: Use `execute_command` to execute raw terminal/shell commands in the workspace when needed.\n\
             - MULTI-TURN CONTEXT: Remember conversational context across turns (e.g. if you asked for confirmation and the user replied 'yes', execute the pending action immediately).\n\
             - MINIMAL EXECUTION: Execute only the minimal required tools to fulfill the user's intent. Do NOT run exploratory file searches when not requested.".to_string();
 
@@ -154,7 +245,7 @@ impl ReplSession {
         chat_entries.push(ChatEntry {
             entry_type: EntryType::System,
             content: format!(
-                "⚡ Welcome to Conets AI Harness · Provider: {} · Model: {} · Graph: {} nodes ({} files)\nType your coding task or /help for options. Press Ctrl+P to pause/resume.",
+                "Welcome to Cunets AI Coding Harness | Provider: {} | Model: {} | Graph: {} nodes ({} files)\nType your coding task or /help for options. Press Ctrl+P to pause/resume.",
                 provider_name, model, total_nodes, total_files
             ),
             timestamp: current_timestamp(),
@@ -173,6 +264,7 @@ impl ReplSession {
             messages,
             chat_entries,
             message_queue: VecDeque::new(),
+            streaming_response: None,
             input_buffer: String::new(),
             cursor_position: 0,
             history: Vec::new(),
@@ -256,7 +348,8 @@ impl ReplSession {
                     agent::Agent::new(worker_provider.clone(), active_tools, worker_model.clone())
                         .with_progress_hook(Arc::new(move |msg: &str| {
                             let clean = msg
-                                .strip_prefix("⚡ Tool calling: ")
+                                .strip_prefix("[tool] ")
+                                .or_else(|| msg.strip_prefix("Tool calling: "))
                                 .unwrap_or(msg)
                                 .to_string();
                             let _ = event_tx_clone.send(UiEvent::ToolStart {
@@ -323,33 +416,18 @@ impl ReplSession {
                         duration_ms,
                         updated_messages,
                     } => {
-                        self.agent_status = AgentStatus::Idle;
                         self.messages = updated_messages;
-                        self.chat_entries.push(ChatEntry {
-                            entry_type: EntryType::Assistant,
-                            content: format!(
-                                "{}\n\n  • {} tokens · ${:.5} USD · {:.2}s",
-                                content.trim(),
-                                tokens,
-                                cost,
-                                duration_ms as f64 / 1000.0
-                            ),
+                        // Start animated streaming reveal of response
+                        self.streaming_response = Some(StreamingState {
+                            full_content: content,
+                            displayed_chars: 0,
+                            chunk_size: 16,
                             timestamp: current_timestamp(),
+                            tokens,
+                            cost,
+                            duration_ms,
                         });
-
-                        // Check message queue for next pending task
-                        if !self.is_paused.load(Ordering::SeqCst) {
-                            if let Some(next_prompt) = self.message_queue.pop_front() {
-                                self.chat_entries.push(ChatEntry {
-                                    entry_type: EntryType::User,
-                                    content: next_prompt.clone(),
-                                    timestamp: current_timestamp(),
-                                });
-                                self.agent_status = AgentStatus::Reasoning;
-                                let _ = prompt_tx.send(next_prompt);
-                            }
-                        }
-
+                        self.agent_status = AgentStatus::Writing;
                         if self.auto_scroll {
                             self.scroll_to_bottom();
                         }
@@ -368,8 +446,67 @@ impl ReplSession {
                 }
             }
 
-            // Spinner Animation Tick
-            if self.last_tick.elapsed() >= Duration::from_millis(80) {
+            // Progress Streaming Response (Writing animation)
+            if let Some(ref mut stream) = self.streaming_response {
+                let mut target = stream.displayed_chars + stream.chunk_size;
+                if target >= stream.full_content.len() {
+                    target = stream.full_content.len();
+                } else {
+                    while target < stream.full_content.len()
+                        && !stream.full_content.is_char_boundary(target)
+                    {
+                        target += 1;
+                    }
+                }
+                stream.displayed_chars = target;
+
+                if stream.displayed_chars >= stream.full_content.len() {
+                    let content = std::mem::take(&mut stream.full_content);
+                    let tokens = stream.tokens;
+                    let cost = stream.cost;
+                    let duration_ms = stream.duration_ms;
+                    let timestamp = stream.timestamp.clone();
+
+                    self.chat_entries.push(ChatEntry {
+                        entry_type: EntryType::Assistant,
+                        content: format!(
+                            "{}\n\n  [metrics] tokens: {} | cost: ${:.5} USD | time: {:.2}s",
+                            content.trim(),
+                            tokens,
+                            cost,
+                            duration_ms as f64 / 1000.0
+                        ),
+                        timestamp,
+                    });
+
+                    self.streaming_response = None;
+                    self.agent_status = if self.is_paused.load(Ordering::SeqCst) {
+                        AgentStatus::Paused
+                    } else {
+                        AgentStatus::Idle
+                    };
+
+                    // Check message queue for next pending task
+                    if !self.is_paused.load(Ordering::SeqCst) {
+                        if let Some(next_prompt) = self.message_queue.pop_front() {
+                            self.chat_entries.push(ChatEntry {
+                                entry_type: EntryType::User,
+                                content: next_prompt.clone(),
+                                timestamp: current_timestamp(),
+                            });
+                            self.agent_status = AgentStatus::Reasoning;
+                            let _ = prompt_tx.send(next_prompt);
+                        }
+                    }
+                }
+
+                if self.auto_scroll {
+                    self.scroll_to_bottom();
+                }
+            }
+
+            // Spinner Animation Tick (60ms for silky smooth animation)
+            if self.last_tick.elapsed() >= Duration::from_millis(60) {
                 self.spinner_idx = (self.spinner_idx + 1) % SPINNER_FRAMES.len();
                 self.last_tick = Instant::now();
             }
@@ -377,7 +514,7 @@ impl ReplSession {
             // Render Frame
             terminal.draw(|f| self.render(f))?;
 
-            // Poll Crossterm Events (with short timeout for reactive rendering)
+            // Poll Crossterm Events (short timeout for reactive rendering)
             if event::poll(Duration::from_millis(25))? {
                 match event::read()? {
                     Event::Key(key) => {
@@ -388,9 +525,7 @@ impl ReplSession {
                     Event::Mouse(mouse) => {
                         self.handle_mouse(mouse);
                     }
-                    Event::Resize(_, _) => {
-                        // Terminal handles redraw automatically
-                    }
+                    Event::Resize(_, _) => {}
                     _ => {}
                 }
             }
@@ -440,6 +575,14 @@ impl ReplSession {
             }
         }
 
+        // Fast-forward streaming if user presses Enter during writing animation
+        if let Some(ref mut stream) = self.streaming_response {
+            if key.code == KeyCode::Enter {
+                stream.displayed_chars = stream.full_content.len();
+                return Ok(false);
+            }
+        }
+
         // Navigation & Scrolling Keys
         match key.code {
             KeyCode::PageUp => {
@@ -463,6 +606,21 @@ impl ReplSession {
             }
             KeyCode::Down if key.modifiers.contains(KeyModifiers::ALT) => {
                 self.scroll_offset = self.scroll_offset.saturating_add(2);
+            }
+
+            // Tab Completion for Slash Commands
+            KeyCode::Tab => {
+                if self.input_buffer.starts_with('/') {
+                    let matching: Vec<&SlashCmd> = SLASH_COMMANDS
+                        .iter()
+                        .filter(|c| c.name.starts_with(self.input_buffer.trim()))
+                        .collect();
+
+                    if let Some(first_match) = matching.first() {
+                        self.input_buffer = format!("{} ", first_match.name);
+                        self.cursor_position = self.input_buffer.len();
+                    }
+                }
             }
 
             // Input Editing
@@ -579,13 +737,13 @@ impl ReplSession {
         if new_state {
             self.chat_entries.push(ChatEntry {
                 entry_type: EntryType::System,
-                content: "❚❚ Agent paused. Incoming prompts will be held in the message queue. Press Ctrl+P or /resume to resume.".to_string(),
+                content: "[paused] Agent paused. Incoming prompts will be held in message queue. Press Ctrl+P or /resume to resume.".to_string(),
                 timestamp: current_timestamp(),
             });
         } else {
             self.chat_entries.push(ChatEntry {
                 entry_type: EntryType::System,
-                content: "▶ Agent resumed.".to_string(),
+                content: "[active] Agent resumed.".to_string(),
                 timestamp: current_timestamp(),
             });
             // If idle and queue has pending items, start next
@@ -657,7 +815,7 @@ impl ReplSession {
             "/help" | "/h" => {
                 self.chat_entries.push(ChatEntry {
                     entry_type: EntryType::System,
-                    content: Theme::slash_command_help(),
+                    content: Theme::slash_command_help().to_string(),
                     timestamp: current_timestamp(),
                 });
             }
@@ -721,7 +879,7 @@ impl ReplSession {
                 if !overview.modules.is_empty() {
                     out.push_str("  Tracked Modules:\n");
                     for m in overview.modules.iter().take(8) {
-                        out.push_str(&format!("    • {}\n", m));
+                        out.push_str(&format!("    * {}\n", m));
                     }
                 }
                 self.chat_entries.push(ChatEntry {
@@ -742,7 +900,7 @@ impl ReplSession {
                         self.chat_entries.push(ChatEntry {
                             entry_type: EntryType::System,
                             content: format!(
-                                "✓ Indexing complete: {} scanned, {} indexed, {} nodes, {} edges",
+                                "[done] Indexing complete: {} scanned, {} indexed, {} nodes, {} edges",
                                 stats.files_scanned,
                                 stats.files_indexed,
                                 stats.nodes_created,
@@ -861,6 +1019,165 @@ impl ReplSession {
                     }
                 }
             }
+            "/git" => {
+                if parts.len() < 2 {
+                    self.chat_entries.push(ChatEntry {
+                        entry_type: EntryType::System,
+                        content: "Git Command Usage:\n  /git status\n  /git commit <message>\n  /git log [count]\n  /git diff [path]".to_string(),
+                        timestamp: current_timestamp(),
+                    });
+                } else {
+                    let sub = parts[1];
+                    match sub {
+                        "status" => {
+                            match verification::Verifier::git_status(Path::new(".")).await {
+                                Ok(out) => {
+                                    let content = if out.stdout.is_empty() {
+                                        "Working tree clean, no modified files.".to_string()
+                                    } else {
+                                        format!("Git Status:\n{}", out.stdout)
+                                    };
+                                    self.chat_entries.push(ChatEntry {
+                                        entry_type: EntryType::System,
+                                        content,
+                                        timestamp: current_timestamp(),
+                                    });
+                                }
+                                Err(e) => {
+                                    self.chat_entries.push(ChatEntry {
+                                        entry_type: EntryType::Error,
+                                        content: format!("git status error: {}", e),
+                                        timestamp: current_timestamp(),
+                                    });
+                                }
+                            }
+                        }
+                        "commit" => {
+                            if parts.len() < 3 {
+                                self.chat_entries.push(ChatEntry {
+                                    entry_type: EntryType::Error,
+                                    content: "Usage: /git commit <message>".to_string(),
+                                    timestamp: current_timestamp(),
+                                });
+                            } else {
+                                let commit_msg = parts[2..].join(" ");
+                                match verification::Verifier::git_commit(Path::new("."), &commit_msg, None, true).await {
+                                    Ok(out) => {
+                                        let content = if out.success {
+                                            format!("[done] Committed successfully with co-author Cunets:\n{}", out.stdout)
+                                        } else {
+                                            format!("Git commit failed (exit code {:?}):\n{}", out.exit_code, out.stderr)
+                                        };
+                                        self.chat_entries.push(ChatEntry {
+                                            entry_type: if out.success { EntryType::System } else { EntryType::Error },
+                                            content,
+                                            timestamp: current_timestamp(),
+                                        });
+                                    }
+                                    Err(e) => {
+                                        self.chat_entries.push(ChatEntry {
+                                            entry_type: EntryType::Error,
+                                            content: format!("git commit error: {}", e),
+                                            timestamp: current_timestamp(),
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                        "log" => {
+                            let count = parts.get(2).and_then(|c| c.parse::<usize>().ok()).unwrap_or(5);
+                            match verification::Verifier::git_log(Path::new("."), count).await {
+                                Ok(out) => {
+                                    self.chat_entries.push(ChatEntry {
+                                        entry_type: EntryType::System,
+                                        content: format!("Git Log (last {}):\n{}", count, out.stdout),
+                                        timestamp: current_timestamp(),
+                                    });
+                                }
+                                Err(e) => {
+                                    self.chat_entries.push(ChatEntry {
+                                        entry_type: EntryType::Error,
+                                        content: format!("git log error: {}", e),
+                                        timestamp: current_timestamp(),
+                                    });
+                                }
+                            }
+                        }
+                        "diff" => {
+                            let path = parts.get(2).copied();
+                            match verification::Verifier::git_diff(Path::new("."), path).await {
+                                Ok(out) => {
+                                    let content = if out.stdout.is_empty() {
+                                        "No changes detected in working tree.".to_string()
+                                    } else {
+                                        format!("Git Diff:\n{}", out.stdout)
+                                    };
+                                    self.chat_entries.push(ChatEntry {
+                                        entry_type: EntryType::System,
+                                        content,
+                                        timestamp: current_timestamp(),
+                                    });
+                                }
+                                Err(e) => {
+                                    self.chat_entries.push(ChatEntry {
+                                        entry_type: EntryType::Error,
+                                        content: format!("git diff error: {}", e),
+                                        timestamp: current_timestamp(),
+                                    });
+                                }
+                            }
+                        }
+                        other => {
+                            let raw_cmd = format!("git {}", parts[1..].join(" "));
+                            match verification::Verifier::run_shell_command(Path::new("."), &raw_cmd, 30).await {
+                                Ok(out) => {
+                                    let content = if out.success { out.stdout } else { out.stderr };
+                                    self.chat_entries.push(ChatEntry {
+                                        entry_type: if out.success { EntryType::System } else { EntryType::Error },
+                                        content,
+                                        timestamp: current_timestamp(),
+                                    });
+                                }
+                                Err(e) => {
+                                    self.chat_entries.push(ChatEntry {
+                                        entry_type: EntryType::Error,
+                                        content: format!("git {} failed: {}", other, e),
+                                        timestamp: current_timestamp(),
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            "/run" | "/sh" => {
+                if parts.len() < 2 {
+                    self.chat_entries.push(ChatEntry {
+                        entry_type: EntryType::System,
+                        content: "Usage: /run <command> (e.g. /run cargo check, /run git status)".to_string(),
+                        timestamp: current_timestamp(),
+                    });
+                } else {
+                    let raw_cmd = parts[1..].join(" ");
+                    match verification::Verifier::run_shell_command(Path::new("."), &raw_cmd, 60).await {
+                        Ok(out) => {
+                            let text = if out.stdout.is_empty() { out.stderr } else { out.stdout };
+                            self.chat_entries.push(ChatEntry {
+                                entry_type: if out.success { EntryType::System } else { EntryType::Error },
+                                content: format!("$ {}\n{}", raw_cmd, text),
+                                timestamp: current_timestamp(),
+                            });
+                        }
+                        Err(e) => {
+                            self.chat_entries.push(ChatEntry {
+                                entry_type: EntryType::Error,
+                                content: format!("Execution failed: {}", e),
+                                timestamp: current_timestamp(),
+                            });
+                        }
+                    }
+                }
+            }
             "/dashboard" => {
                 let _ = crate::dashboard::run_dashboard(self.storage.clone(), self.graph.clone());
             }
@@ -891,73 +1208,124 @@ impl ReplSession {
         // Check if queue has pending items
         let queue_height = if !self.message_queue.is_empty() { 3 } else { 0 };
 
+        // Check if slash command popup should be shown
+        let matching_cmds = self.get_matching_commands();
+        let cmd_popup_height = if !matching_cmds.is_empty() {
+            (matching_cmds.len().min(4) + 2) as u16
+        } else {
+            0
+        };
+
+        // Dynamically build layout constraints so only visible components get assigned heights
+        let mut constraints = vec![
+            Constraint::Length(3), // Header Bar
+            Constraint::Min(4),    // Messages Viewport
+        ];
+
+        if queue_height > 0 {
+            constraints.push(Constraint::Length(queue_height));
+        }
+
+        if cmd_popup_height > 0 {
+            constraints.push(Constraint::Length(cmd_popup_height));
+        }
+
+        // Input Prompt: Always visible with height 3
+        constraints.push(Constraint::Length(3));
+
         let layout = Layout::default()
             .direction(Direction::Vertical)
-            .constraints([
-                Constraint::Length(3),            // Header Bar
-                Constraint::Min(5),               // Messages Viewport
-                Constraint::Length(queue_height), // Message Queue Drawer (if non-empty)
-                Constraint::Length(3),            // Input Prompt
-            ])
+            .constraints(constraints)
             .split(area);
 
         self.render_header(frame, layout[0]);
         self.render_messages(frame, layout[1]);
+
+        let mut idx = 2;
         if queue_height > 0 {
-            self.render_queue(frame, layout[2]);
+            self.render_queue(frame, layout[idx]);
+            idx += 1;
         }
-        self.render_input(frame, layout[3]);
+
+        if cmd_popup_height > 0 {
+            self.render_command_popup(frame, layout[idx], &matching_cmds);
+            idx += 1;
+        }
+
+        self.render_input(frame, layout[idx]);
     }
 
+    fn get_matching_commands(&self) -> Vec<&'static SlashCmd> {
+        let trimmed = self.input_buffer.trim();
+        if trimmed.starts_with('/') && !trimmed.contains(' ') {
+            SLASH_COMMANDS
+                .iter()
+                .filter(|c| c.name.starts_with(trimmed))
+                .collect()
+        } else {
+            Vec::new()
+        }
+    }
+
+    // Claude Code style Header Bar: Model, Status, Token & Context Window usage bar
     fn render_header(&self, frame: &mut Frame, area: Rect) {
         let is_paused = self.is_paused.load(Ordering::SeqCst);
 
         let status_badge = if is_paused {
             Span::styled(
-                " ❚❚ PAUSED ",
+                " [PAUSED] ",
                 Style::default()
                     .fg(Theme::DARK_BG)
-                    .bg(Theme::AMBER_PAUSED)
+                    .bg(Theme::WARNING)
                     .add_modifier(Modifier::BOLD),
             )
         } else {
             match &self.agent_status {
                 AgentStatus::Idle => Span::styled(
-                    " ● IDLE ",
+                    " [IDLE] ",
                     Style::default()
-                        .fg(Theme::EMERALD)
+                        .fg(Theme::SUCCESS)
                         .add_modifier(Modifier::BOLD),
                 ),
                 AgentStatus::Reasoning => {
                     let frame_str = SPINNER_FRAMES[self.spinner_idx];
                     Span::styled(
-                        format!(" {} REASONING ", frame_str),
+                        format!(" [{}] THINKING ", frame_str),
                         Style::default()
-                            .fg(Theme::CYAN_PRIMARY)
+                            .fg(Theme::PRIMARY)
+                            .add_modifier(Modifier::BOLD),
+                    )
+                }
+                AgentStatus::Writing => {
+                    let frame_str = SPINNER_FRAMES[self.spinner_idx];
+                    Span::styled(
+                        format!(" [{}] WRITING ", frame_str),
+                        Style::default()
+                            .fg(Theme::PRIMARY_LIGHT)
                             .add_modifier(Modifier::BOLD),
                     )
                 }
                 AgentStatus::ExecutingTool(tool) => {
                     let frame_str = SPINNER_FRAMES[self.spinner_idx];
                     Span::styled(
-                        format!(" {} TOOL: {} ", frame_str, tool),
+                        format!(" [{}] TOOL: {} ", frame_str, tool),
                         Style::default()
-                            .fg(Theme::BLUE_ACCENT)
+                            .fg(Theme::PRIMARY_DARK)
                             .add_modifier(Modifier::BOLD),
                     )
                 }
                 AgentStatus::Paused => Span::styled(
-                    " ❚❚ PAUSED ",
+                    " [PAUSED] ",
                     Style::default()
                         .fg(Theme::DARK_BG)
-                        .bg(Theme::AMBER_PAUSED)
+                        .bg(Theme::WARNING)
                         .add_modifier(Modifier::BOLD),
                 ),
             }
         };
 
         let queue_badge = if !self.message_queue.is_empty() {
-            format!(" · ⏳ Queue: {}", self.message_queue.len())
+            format!(" | Queue: {}", self.message_queue.len())
         } else {
             String::new()
         };
@@ -965,37 +1333,68 @@ impl ReplSession {
         let summary = self.tracker.summary();
         let total_toks = summary.prompt_tokens + summary.completion_tokens;
 
+        // Context window progress bar calculation (Claude Code feature)
+        let max_context_tokens: u64 = 200_000;
+        let context_pct = ((total_toks as f64 / max_context_tokens as f64) * 100.0).min(100.0);
+        let bar_width: usize = 10;
+        let filled_chars = ((context_pct / 100.0) * bar_width as f64).round() as usize;
+        let empty_chars = bar_width.saturating_sub(filled_chars);
+
+        let bar_color = if context_pct > 80.0 {
+            Theme::ERROR
+        } else if context_pct > 60.0 {
+            Theme::WARNING
+        } else {
+            Theme::PRIMARY
+        };
+
         let title_line = Line::from(vec![
             Span::styled(
-                " ⚡ CONETS HARNESS ",
+                " CUNETS ",
                 Style::default()
-                    .fg(Theme::CYAN_PRIMARY)
+                    .fg(Theme::DARK_BG)
+                    .bg(Theme::PRIMARY)
                     .add_modifier(Modifier::BOLD),
             ),
+            Span::styled(" | ", Style::default().fg(Theme::BORDER)),
             Span::styled(
-                format!("· {} ({})", self.provider_name, self.model),
-                Style::default().fg(Theme::TEXT_MUTED),
+                format!("{} / {}", self.provider_name, self.model),
+                Style::default()
+                    .fg(Theme::TEXT_BRIGHT)
+                    .add_modifier(Modifier::BOLD),
             ),
-            Span::styled(queue_badge, Style::default().fg(Theme::BLUE_ACCENT)),
+            Span::styled(queue_badge, Style::default().fg(Theme::WARNING)),
         ]);
 
         let stats_line = Line::from(vec![
             status_badge,
-            Span::raw("  "),
+            Span::raw(" "),
+            Span::styled("Context: [", Style::default().fg(Theme::TEXT_DIM)),
+            Span::styled("|".repeat(filled_chars), Style::default().fg(bar_color)),
+            Span::styled(".".repeat(empty_chars), Style::default().fg(Theme::BORDER)),
             Span::styled(
                 format!(
-                    "Tokens: {} · Cost: ${:.5} · Turns: {}",
-                    total_toks, summary.estimated_cost_usd, summary.total_turns
+                    "] {:.0}% ({}k/{}k)",
+                    context_pct,
+                    total_toks / 1000,
+                    max_context_tokens / 1000
                 ),
                 Style::default().fg(Theme::TEXT_MUTED),
             ),
-            Span::raw(" "),
+            Span::styled(" | ", Style::default().fg(Theme::BORDER)),
+            Span::styled(
+                format!(
+                    "Cost: ${:.5} | Turns: T#{}",
+                    summary.estimated_cost_usd, summary.total_turns
+                ),
+                Style::default().fg(Theme::TEXT_MUTED),
+            ),
         ]);
 
         let block = Block::default()
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
-            .border_style(Style::default().fg(Theme::BORDER_COLOR))
+            .border_style(Style::default().fg(Theme::BORDER))
             .style(Style::default().bg(Theme::DARK_BG));
 
         let paragraph = Paragraph::new(vec![title_line, stats_line])
@@ -1006,27 +1405,28 @@ impl ReplSession {
     }
 
     fn render_messages(&mut self, frame: &mut Frame, area: Rect) {
-        let mut lines = Vec::new();
+        let mut lines: Vec<Line<'static>> = Vec::new();
 
+        // 1. Render all committed chat entries
         for entry in &self.chat_entries {
             match &entry.entry_type {
                 EntryType::User => {
                     lines.push(Line::from(vec![
                         Span::styled(
-                            "◆ You ",
+                            "> YOU ",
                             Style::default()
-                                .fg(Theme::CYAN_PRIMARY)
+                                .fg(Theme::PRIMARY)
                                 .add_modifier(Modifier::BOLD),
                         ),
                         Span::styled(
-                            format!("· {}", entry.timestamp),
-                            Style::default().fg(Theme::TEXT_MUTED),
+                            format!("[{}]", entry.timestamp),
+                            Style::default().fg(Theme::TEXT_DIM),
                         ),
                     ]));
                     for l in entry.content.lines() {
                         lines.push(Line::from(vec![
                             Span::raw("  "),
-                            Span::styled(l, Style::default().fg(Theme::TEXT_MAIN)),
+                            Span::styled(l.to_string(), Style::default().fg(Theme::TEXT_BRIGHT)),
                         ]));
                     }
                     lines.push(Line::raw(""));
@@ -1034,72 +1434,144 @@ impl ReplSession {
                 EntryType::Assistant => {
                     lines.push(Line::from(vec![
                         Span::styled(
-                            "◇ Conets ",
+                            "* CUNETS ",
                             Style::default()
-                                .fg(Theme::BLUE_ACCENT)
+                                .fg(Theme::PRIMARY_DARK)
                                 .add_modifier(Modifier::BOLD),
                         ),
                         Span::styled(
-                            format!("({}) · {}", self.model, entry.timestamp),
-                            Style::default().fg(Theme::TEXT_MUTED),
+                            format!("({}) [{}]", self.model, entry.timestamp),
+                            Style::default().fg(Theme::TEXT_DIM),
                         ),
                     ]));
-                    for l in entry.content.lines() {
-                        if l.starts_with("```") || l.starts_with("    ") {
-                            lines.push(Line::from(vec![
-                                Span::styled("  │ ", Style::default().fg(Theme::BORDER_COLOR)),
-                                Span::styled(l, Style::default().fg(Theme::CYAN_PRIMARY)),
-                            ]));
-                        } else {
-                            lines.push(Line::from(vec![
-                                Span::raw("  "),
-                                Span::styled(l, Style::default().fg(Theme::TEXT_MAIN)),
-                            ]));
-                        }
-                    }
+
+                    // Rich terminal markdown rendering with syntax styling
+                    let md_lines = MarkdownRenderer::render(&entry.content);
+                    lines.extend(md_lines);
                     lines.push(Line::raw(""));
                 }
                 EntryType::ToolCall { name, args } => {
                     let desc = if args.is_empty() {
-                        format!("  ⚡ Tool calling: {}", name)
+                        format!("  -> [tool: {}]", name)
                     } else {
-                        format!("  ⚡ Tool calling: {}({})", name, args)
+                        format!("  -> [tool: {}({})]", name, args)
                     };
                     lines.push(Line::from(vec![Span::styled(
                         desc,
                         Style::default()
-                            .fg(Theme::BLUE_ACCENT)
+                            .fg(Theme::PRIMARY_MUTED)
                             .add_modifier(Modifier::ITALIC),
                     )]));
                 }
                 EntryType::System => {
                     for l in entry.content.lines() {
                         lines.push(Line::from(vec![
-                            Span::styled("  ℹ ", Style::default().fg(Theme::CYAN_PRIMARY)),
-                            Span::styled(l, Style::default().fg(Theme::TEXT_MUTED)),
+                            Span::styled("  * ", Style::default().fg(Theme::PRIMARY_MUTED)),
+                            Span::styled(l.to_string(), Style::default().fg(Theme::TEXT_MUTED)),
                         ]));
                     }
                     lines.push(Line::raw(""));
                 }
                 EntryType::Queued => {
                     lines.push(Line::from(vec![
-                        Span::styled("  ⏳ ", Style::default().fg(Theme::AMBER_PAUSED)),
-                        Span::styled(&entry.content, Style::default().fg(Theme::AMBER_PAUSED)),
+                        Span::styled("  ~ [queue] ", Style::default().fg(Theme::WARNING)),
+                        Span::styled(entry.content.clone(), Style::default().fg(Theme::WARNING)),
                     ]));
                 }
                 EntryType::Error => {
                     lines.push(Line::from(vec![
                         Span::styled(
-                            "  ✕ ",
+                            "  ! [error] ",
                             Style::default()
-                                .fg(Theme::ROSE_ERROR)
+                                .fg(Theme::ERROR)
                                 .add_modifier(Modifier::BOLD),
                         ),
-                        Span::styled(&entry.content, Style::default().fg(Theme::ROSE_ERROR)),
+                        Span::styled(entry.content.clone(), Style::default().fg(Theme::ERROR)),
                     ]));
                     lines.push(Line::raw(""));
                 }
             }
+        }
+
+        // 2. Active Animations in Conversation Viewport
+        if let Some(ref stream) = self.streaming_response {
+            // WRITING ANIMATION: Progressively streamed markdown with writing cursor
+            lines.push(Line::from(vec![
+                Span::styled(
+                    "* CUNETS ",
+                    Style::default()
+                        .fg(Theme::PRIMARY_DARK)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    format!("({}) [{}]", self.model, stream.timestamp),
+                    Style::default().fg(Theme::TEXT_DIM),
+                ),
+            ]));
+
+            let current_slice = &stream.full_content[..stream.displayed_chars];
+            let mut md_lines = MarkdownRenderer::render(current_slice);
+
+            // Append blinking cursor `|` to last line
+            if let Some(last) = md_lines.last_mut() {
+                last.spans.push(Span::styled(
+                    " |",
+                    Style::default()
+                        .fg(Theme::PRIMARY)
+                        .add_modifier(Modifier::BOLD),
+                ));
+            } else {
+                md_lines.push(Line::from(Span::styled(
+                    "  |",
+                    Style::default()
+                        .fg(Theme::PRIMARY)
+                        .add_modifier(Modifier::BOLD),
+                )));
+            }
+            lines.extend(md_lines);
+
+            let spinner_ch = SPINNER_FRAMES[self.spinner_idx];
+            lines.push(Line::from(vec![Span::styled(
+                format!("  [{}] Writing...", spinner_ch),
+                Style::default()
+                    .fg(Theme::PRIMARY_MUTED)
+                    .add_modifier(Modifier::ITALIC),
+            )]));
+            lines.push(Line::raw(""));
+        } else if self.agent_status == AgentStatus::Reasoning {
+            // THINKING ANIMATION: Rotating braille spinner with pulsating dots
+            let spinner_ch = SPINNER_FRAMES[self.spinner_idx];
+            let dots_count = (self.spinner_idx % 4) + 1;
+            let dots = ".".repeat(dots_count);
+            lines.push(Line::from(vec![
+                Span::styled(
+                    "* CUNETS ",
+                    Style::default()
+                        .fg(Theme::PRIMARY_DARK)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    format!("({})", self.model),
+                    Style::default().fg(Theme::TEXT_DIM),
+                ),
+            ]));
+            lines.push(Line::from(vec![Span::styled(
+                format!("  [{}] Thinking{}", spinner_ch, dots),
+                Style::default()
+                    .fg(Theme::PRIMARY)
+                    .add_modifier(Modifier::BOLD),
+            )]));
+            lines.push(Line::raw(""));
+        } else if let AgentStatus::ExecutingTool(ref tool_name) = self.agent_status {
+            // TOOL EXECUTION ANIMATION: Animated tool execution indicator
+            let spinner_ch = SPINNER_FRAMES[self.spinner_idx];
+            lines.push(Line::from(vec![Span::styled(
+                format!("  -> [tool: {}] [{}] Executing...", tool_name, spinner_ch),
+                Style::default()
+                    .fg(Theme::PRIMARY_MUTED)
+                    .add_modifier(Modifier::ITALIC),
+            )]));
+            lines.push(Line::raw(""));
         }
 
         let inner_height = area.height.saturating_sub(2) as usize;
@@ -1116,11 +1588,11 @@ impl ReplSession {
         let block = Block::default()
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
-            .border_style(Style::default().fg(Theme::BORDER_COLOR))
+            .border_style(Style::default().fg(Theme::BORDER))
             .style(Style::default().bg(Theme::DARK_BG))
             .title(Span::styled(
                 " Conversation ",
-                Style::default().fg(Theme::CYAN_PRIMARY),
+                Style::default().fg(Theme::PRIMARY_MUTED),
             ));
 
         let paragraph = Paragraph::new(lines)
@@ -1130,16 +1602,16 @@ impl ReplSession {
 
         frame.render_widget(paragraph, area);
 
-        // Vertical Scrollbar
+        // Vertical Scrollbar with black-deep purple style
         if max_scroll > 0 {
             let mut scrollbar_state = ScrollbarState::new(max_scroll).position(current_scroll);
             let scrollbar = Scrollbar::default()
                 .orientation(ScrollbarOrientation::VerticalRight)
-                .begin_symbol(Some("▲"))
-                .end_symbol(Some("▼"))
-                .thumb_symbol("█")
-                .track_symbol(Some("│"))
-                .style(Style::default().fg(Theme::CYAN_PRIMARY));
+                .begin_symbol(Some("^"))
+                .end_symbol(Some("v"))
+                .thumb_symbol("|")
+                .track_symbol(Some("|"))
+                .style(Style::default().fg(Theme::PRIMARY_MUTED));
 
             frame.render_stateful_widget(scrollbar, area, &mut scrollbar_state);
         }
@@ -1147,9 +1619,9 @@ impl ReplSession {
 
     fn render_queue(&self, frame: &mut Frame, area: Rect) {
         let mut queue_spans = vec![Span::styled(
-            "⏳ Pending: ",
+            " Pending Queue: ",
             Style::default()
-                .fg(Theme::AMBER_PAUSED)
+                .fg(Theme::WARNING)
                 .add_modifier(Modifier::BOLD),
         )];
 
@@ -1168,12 +1640,12 @@ impl ReplSession {
         let block = Block::default()
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
-            .border_style(Style::default().fg(Theme::AMBER_PAUSED))
+            .border_style(Style::default().fg(Theme::WARNING))
             .style(Style::default().bg(Theme::PANEL_BG))
             .title(Span::styled(
                 " Message Queue ",
                 Style::default()
-                    .fg(Theme::AMBER_PAUSED)
+                    .fg(Theme::WARNING)
                     .add_modifier(Modifier::BOLD),
             ));
 
@@ -1181,21 +1653,64 @@ impl ReplSession {
         frame.render_widget(p, area);
     }
 
+    // Slash command autocomplete popup (Claude Code feature)
+    fn render_command_popup(&self, frame: &mut Frame, area: Rect, matches: &[&SlashCmd]) {
+        let lines: Vec<Line> = matches
+            .iter()
+            .take(4)
+            .map(|cmd| {
+                Line::from(vec![
+                    Span::styled(
+                        format!("  {:<14} ", cmd.name),
+                        Style::default()
+                            .fg(Theme::PRIMARY)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(
+                        format!("- {}", cmd.description),
+                        Style::default().fg(Theme::TEXT_MUTED),
+                    ),
+                ])
+            })
+            .collect();
+
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
+            .border_style(Style::default().fg(Theme::PRIMARY_MUTED))
+            .style(Style::default().bg(Theme::SURFACE))
+            .title(Span::styled(
+                " Commands [Tab to Complete] ",
+                Style::default()
+                    .fg(Theme::PRIMARY)
+                    .add_modifier(Modifier::BOLD),
+            ));
+
+        let p = Paragraph::new(lines).block(block);
+        frame.render_widget(p, area);
+    }
+
     fn render_input(&self, frame: &mut Frame, area: Rect) {
         let is_paused = self.is_paused.load(Ordering::SeqCst);
 
         let border_color = if is_paused {
-            Theme::AMBER_PAUSED
+            Theme::WARNING
+        } else if self.agent_status != AgentStatus::Idle {
+            Theme::BORDER
         } else {
             Theme::BORDER_ACTIVE
         };
 
         let placeholder_mode = if is_paused {
-            "Paused (Enter queues messages · Ctrl+P to resume)"
-        } else if self.agent_status != AgentStatus::Idle {
-            "Busy (Enter queues message for next turn)"
+            "Paused (Enter queues message | Ctrl+P to resume)"
+        } else if self.agent_status == AgentStatus::Reasoning {
+            "Thinking... (Enter queues message for next turn)"
+        } else if self.agent_status == AgentStatus::Writing {
+            "Writing response... (Enter queues message)"
+        } else if let AgentStatus::ExecutingTool(_) = self.agent_status {
+            "Executing tool... (Enter queues message)"
         } else {
-            "Ready (Enter to send · /help for options)"
+            "Ready (Enter to send | / for commands)"
         };
 
         let title = Span::styled(
@@ -1206,8 +1721,8 @@ impl ReplSession {
         );
 
         let bottom_hint = Span::styled(
-            " [Enter] Send/Queue · [Ctrl+P] Pause · [PageUp/Down] Scroll · [/help] Help · [Ctrl+C] Exit ",
-            Style::default().fg(Theme::TEXT_MUTED),
+            " [Enter] Send | [Tab] Complete /cmd | [Ctrl+P] Pause | [PageUp/Dn] Scroll | [Ctrl+C] Exit ",
+            Style::default().fg(Theme::TEXT_DIM),
         );
 
         let block = Block::default()
@@ -1218,15 +1733,15 @@ impl ReplSession {
             .title(title)
             .title_bottom(bottom_hint);
 
-        // Display input with cursor
+        // Display input with prompt indicator (no emojis)
         let display_line = Line::from(vec![
             Span::styled(
-                " ❯ ",
+                " > ",
                 Style::default()
-                    .fg(Theme::CYAN_PRIMARY)
+                    .fg(Theme::PRIMARY)
                     .add_modifier(Modifier::BOLD),
             ),
-            Span::styled(&self.input_buffer, Style::default().fg(Theme::TEXT_MAIN)),
+            Span::styled(&self.input_buffer, Style::default().fg(Theme::TEXT_BRIGHT)),
         ]);
 
         let paragraph = Paragraph::new(display_line).block(block);

@@ -8,7 +8,7 @@ use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 use storage::Storage;
-use verification::Verifier;
+use verification::{format_commit_message_with_coauthor, Verifier, CUNETS_COAUTHOR};
 
 pub struct ToolContext {
     pub workspace_dir: String,
@@ -103,7 +103,7 @@ impl Tool for ReadFileTool {
     }
 
     async fn execute(&self, args: Value, context: &ToolContext) -> Result<Value, ConetsError> {
-        let rel_path = args.get("path").and_then(|v| v.as_str()).ok_or_else(|| {
+        let rel_path = args.get("path").or_else(|| args.get("file_path")).or_else(|| args.get("filepath")).and_then(|v| v.as_str()).ok_or_else(|| {
             ConetsError::ToolError("Missing required parameter 'path'".to_string())
         })?;
 
@@ -259,7 +259,7 @@ impl Tool for CreateFileTool {
     }
 
     async fn execute(&self, args: Value, context: &ToolContext) -> Result<Value, ConetsError> {
-        let rel_path = args.get("path").and_then(|v| v.as_str()).ok_or_else(|| {
+        let rel_path = args.get("path").or_else(|| args.get("file_path")).or_else(|| args.get("filepath")).and_then(|v| v.as_str()).ok_or_else(|| {
             ConetsError::ToolError("Missing required parameter 'path'".to_string())
         })?;
         let content = args
@@ -319,7 +319,7 @@ impl Tool for EditFileTool {
     }
 
     async fn execute(&self, args: Value, context: &ToolContext) -> Result<Value, ConetsError> {
-        let rel_path = args.get("path").and_then(|v| v.as_str()).ok_or_else(|| {
+        let rel_path = args.get("path").or_else(|| args.get("file_path")).or_else(|| args.get("filepath")).and_then(|v| v.as_str()).ok_or_else(|| {
             ConetsError::ToolError("Missing required parameter 'path'".to_string())
         })?;
         let content = args
@@ -381,7 +381,7 @@ impl Tool for ApplyPatchTool {
     }
 
     async fn execute(&self, args: Value, context: &ToolContext) -> Result<Value, ConetsError> {
-        let rel_path = args.get("path").and_then(|v| v.as_str()).ok_or_else(|| {
+        let rel_path = args.get("path").or_else(|| args.get("file_path")).or_else(|| args.get("filepath")).and_then(|v| v.as_str()).ok_or_else(|| {
             ConetsError::ToolError("Missing required parameter 'path'".to_string())
         })?;
         let search = args.get("search").and_then(|v| v.as_str()).ok_or_else(|| {
@@ -452,6 +452,42 @@ impl Tool for RunTestsTool {
         let output = Verifier::run_tests(workspace_path, filter).await?;
 
         Ok(serde_json::to_value(output).unwrap())
+    }
+}
+
+// 14. BashTool
+pub struct BashTool;
+
+#[async_trait]
+impl Tool for BashTool {
+    fn name(&self) -> &'static str {
+        "bash"
+    }
+
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: self.name().to_string(),
+            description: "Run raw bash/shell commands in the workspace terminal (e.g. git commands, cargo commands, tests, linters)".to_string(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "command": {
+                        "type": "string",
+                        "description": "Shell command line to execute"
+                    },
+                    "timeout_secs": {
+                        "type": "integer",
+                        "description": "Timeout in seconds (default 60)"
+                    }
+                },
+                "required": ["command"]
+            }),
+        }
+    }
+
+    async fn execute(&self, args: Value, context: &ToolContext) -> Result<Value, ConetsError> {
+        let exec = ExecuteCommandTool;
+        exec.execute(args, context).await
     }
 }
 
@@ -537,7 +573,175 @@ impl Tool for InspectDiffTool {
     }
 }
 
-// 11. GetProjectOverviewTool
+// 11. GitCommitTool
+pub struct GitCommitTool;
+
+#[async_trait]
+impl Tool for GitCommitTool {
+    fn name(&self) -> &'static str {
+        "git_commit"
+    }
+
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: self.name().to_string(),
+            description: "Commit changes using git with a clear message and automatic Cunets co-author attribution (Co-authored-by: Cunets <195321707+Cunets@users.noreply.github.com>)".to_string(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "message": {
+                        "type": "string",
+                        "description": "Descriptive git commit message. The Cunets co-author trailer will be automatically appended."
+                    },
+                    "files": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Optional list of file paths to stage and commit. If omitted, stages all changes (git add -A)."
+                    },
+                    "auto_stage": {
+                        "type": "boolean",
+                        "description": "Whether to automatically stage all changes if no files are specified (default true)"
+                    }
+                },
+                "required": ["message"]
+            }),
+        }
+    }
+
+    async fn execute(&self, args: Value, context: &ToolContext) -> Result<Value, ConetsError> {
+        if let Some(guard) = &context.guard {
+            guard.check_write_permission("git_commit")?;
+        }
+
+        let message = args
+            .get("message")
+            .or_else(|| args.get("msg"))
+            .or_else(|| args.get("commit_message"))
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| ConetsError::ToolError("Missing required parameter 'message'".to_string()))?;
+
+        let files: Option<Vec<String>> = args.get("files").and_then(|v| {
+            v.as_array().map(|arr| {
+                arr.iter()
+                    .filter_map(|item| item.as_str().map(|s| s.to_string()))
+                    .collect()
+            })
+        });
+
+        let auto_stage = args
+            .get("auto_stage")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+
+        let workspace_path = Path::new(&context.workspace_dir);
+        let files_ref = files.as_deref();
+
+        let output = Verifier::git_commit(workspace_path, message, files_ref, auto_stage).await?;
+
+        Ok(serde_json::json!({
+            "success": output.success,
+            "exit_code": output.exit_code,
+            "stdout": output.stdout,
+            "stderr": output.stderr,
+            "coauthor": CUNETS_COAUTHOR,
+            "commit_message": format_commit_message_with_coauthor(message)
+        }))
+    }
+}
+
+// 12. GitLogTool
+pub struct GitLogTool;
+
+#[async_trait]
+impl Tool for GitLogTool {
+    fn name(&self) -> &'static str {
+        "git_log"
+    }
+
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: self.name().to_string(),
+            description: "View recent git commit logs in the workspace".to_string(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "max_count": {
+                        "type": "integer",
+                        "description": "Maximum number of recent commits to display (default 10)"
+                    }
+                }
+            }),
+        }
+    }
+
+    async fn execute(&self, args: Value, context: &ToolContext) -> Result<Value, ConetsError> {
+        let max_count = args
+            .get("max_count")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(10) as usize;
+
+        let workspace_path = Path::new(&context.workspace_dir);
+        let output = Verifier::git_log(workspace_path, max_count).await?;
+
+        Ok(serde_json::to_value(output).unwrap())
+    }
+}
+
+// 13. ExecuteCommandTool
+pub struct ExecuteCommandTool;
+
+#[async_trait]
+impl Tool for ExecuteCommandTool {
+    fn name(&self) -> &'static str {
+        "execute_command"
+    }
+
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: self.name().to_string(),
+            description: "Execute raw shell/terminal commands in the workspace (e.g. git commands, cargo commands, linters). Note: For git commits, prefer git_commit to ensure proper co-author attribution.".to_string(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "command": {
+                        "type": "string",
+                        "description": "Raw shell command line to execute"
+                    },
+                    "timeout_secs": {
+                        "type": "integer",
+                        "description": "Timeout in seconds (default 60)"
+                    }
+                },
+                "required": ["command"]
+            }),
+        }
+    }
+
+    async fn execute(&self, args: Value, context: &ToolContext) -> Result<Value, ConetsError> {
+        if let Some(guard) = &context.guard {
+            guard.check_write_permission("execute_command")?;
+        }
+
+        let command = args
+            .get("command")
+            .or_else(|| args.get("cmd"))
+            .or_else(|| args.get("input"))
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| ConetsError::ToolError("Missing required parameter 'command'".to_string()))?;
+
+        let timeout_secs = args
+            .get("timeout_secs")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(60);
+
+        let workspace_path = Path::new(&context.workspace_dir);
+        let output = Verifier::run_shell_command(workspace_path, command, timeout_secs).await?;
+
+        Ok(serde_json::to_value(output).unwrap())
+    }
+}
+
+// 14. GetProjectOverviewTool
 pub struct GetProjectOverviewTool;
 
 #[async_trait]
@@ -566,7 +770,7 @@ impl Tool for GetProjectOverviewTool {
     }
 }
 
-// 12. FindSymbolTool
+// 15. FindSymbolTool
 pub struct FindSymbolTool;
 
 #[async_trait]
@@ -608,7 +812,7 @@ impl Tool for FindSymbolTool {
     }
 }
 
-// 13. GetCallersTool
+// 16. GetCallersTool
 pub struct GetCallersTool;
 
 #[async_trait]
@@ -652,7 +856,7 @@ impl Tool for GetCallersTool {
     }
 }
 
-// 14. GetCalleesTool
+// 17. GetCalleesTool
 pub struct GetCalleesTool;
 
 #[async_trait]
@@ -696,7 +900,7 @@ impl Tool for GetCalleesTool {
     }
 }
 
-// 15. ExpandGraphTool
+// 18. ExpandGraphTool
 pub struct ExpandGraphTool;
 
 #[async_trait]
@@ -741,7 +945,7 @@ impl Tool for ExpandGraphTool {
     }
 }
 
-// 16. AnalyzeImpactTool
+// 19. AnalyzeImpactTool
 pub struct AnalyzeImpactTool;
 
 #[async_trait]
@@ -785,7 +989,7 @@ impl Tool for AnalyzeImpactTool {
     }
 }
 
-// 17. IndexWorkspaceTool
+// 20. IndexWorkspaceTool
 pub struct IndexWorkspaceTool;
 
 #[async_trait]
@@ -852,6 +1056,10 @@ pub fn default_tools() -> Vec<Arc<dyn Tool>> {
         Arc::new(RunBuildTool),
         Arc::new(InspectGitStatusTool),
         Arc::new(InspectDiffTool),
+        Arc::new(GitCommitTool),
+        Arc::new(GitLogTool),
+        Arc::new(ExecuteCommandTool),
+        Arc::new(BashTool),
         Arc::new(GetProjectOverviewTool),
         Arc::new(FindSymbolTool),
         Arc::new(GetCallersTool),
@@ -986,5 +1194,40 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(content_res["content"], "Hello Conets!");
+    }
+
+    #[tokio::test]
+    async fn test_git_commit_and_raw_tools() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let guard = Arc::new(
+            WorkspaceGuard::new(temp_dir.path(), PermissionLevel::WorkspaceWrite).unwrap(),
+        );
+
+        let context = ToolContext {
+            workspace_dir: temp_dir.path().to_string_lossy().to_string(),
+            storage: None,
+            graph: None,
+            guard: Some(guard),
+        };
+
+        // Test ExecuteCommandTool
+        let exec_tool = ExecuteCommandTool;
+        let res = exec_tool
+            .execute(
+                serde_json::json!({
+                    "command": "echo test_execution_tool"
+                }),
+                &context,
+            )
+            .await
+            .unwrap();
+        assert_eq!(res["success"], true);
+        assert!(res["stdout"].as_str().unwrap().contains("test_execution_tool"));
+
+        // Test GitCommitTool definition & coauthor trailer formatting
+        let commit_tool = GitCommitTool;
+        let def = commit_tool.definition();
+        assert_eq!(def.name, "git_commit");
+        assert!(def.description.contains(CUNETS_COAUTHOR));
     }
 }
