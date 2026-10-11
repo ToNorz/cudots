@@ -1,0 +1,21 @@
+[package]
+name = "tools"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+conets_core = { path = "../conets_core" }
+providers = { path = "../providers" }
+graph = { path = "../graph" }
+storage = { path = "../storage" }
+indexer = { path = "../indexer" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+async-trait = { workspace = true }
+tokio = { workspace = true }
+walkdir = "2.5.0"
+safety = { path = "../safety" }
+verification = { path = "../verification" }
+
+[dev-dependencies]
+tempfile = "3.27.0"

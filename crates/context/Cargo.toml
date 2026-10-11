@@ -1,0 +1,16 @@
+[package]
+name = "context"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+conets_core = { path = "../conets_core" }
+graph = { path = "../graph" }
+storage = { path = "../storage" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+walkdir = "2.5.0"
+
+[dev-dependencies]
+tempfile = "3.27.0"

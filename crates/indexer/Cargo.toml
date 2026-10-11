@@ -1,0 +1,17 @@
+[package]
+name = "indexer"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+conets_core = { path = "../conets_core" }
+storage = { path = "../storage" }
+graph = { path = "../graph" }
+sha2 = "0.10"
+walkdir = "2.5"
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3.27.0"

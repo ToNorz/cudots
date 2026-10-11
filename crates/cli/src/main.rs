@@ -1,0 +1,746 @@
+use agent::Agent;
+use clap::{Parser, Subcommand};
+use conets_core::Config;
+use graph::CodebaseGraph;
+use indexer::Indexer;
+use providers::{
+    gemini::GeminiProvider, mistral::MistralProvider, openrouter::OpenRouterProvider, Provider,
+};
+use safety::{PermissionLevel, WorkspaceGuard};
+use std::fs;
+use std::io::{self, Write};
+use std::path::Path;
+use std::sync::Arc;
+use storage::Storage;
+use tools::{default_tools, Tool, ToolContext};
+
+#[derive(Parser, Debug)]
+#[command(name = "conets")]
+#[command(about = "Terminal-native AI coding harness", long_about = None)]
+struct Cli {
+    #[command(subcommand)]
+    command: Option<Commands>,
+
+    #[arg(short, long)]
+    prompt: Option<String>,
+
+    #[arg(long)]
+    provider: Option<String>,
+
+    #[arg(short, long)]
+    model: Option<String>,
+}
+
+#[derive(Subcommand, Debug)]
+enum Commands {
+    /// Start interactive Claude-style terminal REPL session (default)
+    Repl {
+        #[arg(short, long)]
+        provider: Option<String>,
+        #[arg(short, long)]
+        model: Option<String>,
+    },
+    /// Launch full-screen Ratatui codebase graph & relationship dashboard
+    Dashboard,
+    /// List configured providers and their capabilities
+    Providers,
+    /// Discover available models or view recommended models
+    Models {
+        #[arg(short, long)]
+        provider: Option<String>,
+    },
+    /// Manage Conets configuration
+    Config {
+        #[command(subcommand)]
+        action: ConfigAction,
+    },
+    /// Index the workspace and build/update the codebase graph
+    Index,
+    /// Display or explore codebase graph overview, neighborhood, or impact
+    Graph {
+        #[command(subcommand)]
+        action: Option<GraphAction>,
+    },
+    /// Search for text or code across workspace files
+    Search { query: String },
+    /// Inspect a symbol and its relationships in the codebase graph
+    Inspect { symbol: String },
+    /// Ask a question or submit a task to the agent non-interactively
+    Ask {
+        prompt: String,
+        #[arg(short, long)]
+        provider: Option<String>,
+        #[arg(short, long)]
+        model: Option<String>,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum GraphAction {
+    /// Show high-level project overview (default)
+    Overview,
+    /// Export codebase graph in JSON or DOT format
+    Export {
+        #[arg(short, long, default_value = "json")]
+        format: String,
+        #[arg(short, long)]
+        output: Option<String>,
+    },
+    /// Expand graph neighborhood around a node
+    Expand {
+        node_id: String,
+        #[arg(short, long, default_value_t = 2)]
+        depth: usize,
+    },
+    /// Find callers of a symbol
+    Callers { symbol_id: String },
+    /// Find callees of a symbol
+    Callees { symbol_id: String },
+    /// Perform change-impact analysis on a symbol or file
+    Impact {
+        target: String,
+        #[arg(short, long, default_value_t = 2)]
+        depth: usize,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum ConfigAction {
+    /// Show current configuration status (without exposing secrets)
+    Show,
+    /// Store an API key for a provider in the local config file
+    SetKey { provider: String, key: String },
+    /// Set the default provider
+    SetProvider { provider: String },
+    /// Set the default model
+    SetModel { model: String },
+}
+
+fn open_graph() -> anyhow::Result<(Arc<Storage>, Arc<CodebaseGraph>)> {
+    let conets_dir = Path::new(".conets");
+    if !conets_dir.exists() {
+        fs::create_dir_all(conets_dir)?;
+    }
+    let db_path = conets_dir.join("graph.db");
+    let storage = Arc::new(Storage::open(db_path)?);
+    let graph = Arc::new(CodebaseGraph::new(storage.clone()));
+    Ok((storage, graph))
+}
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    tracing_subscriber::fmt::init();
+
+    let cli = Cli::parse();
+    let mut config = Config::load();
+
+    match cli.command {
+        Some(Commands::Repl { provider, model }) => {
+            run_interactive_repl(provider, model, &mut config).await?;
+        }
+        Some(Commands::Dashboard) => {
+            let (storage, graph) = open_graph()?;
+            let indexer = Indexer::new(storage.clone(), graph.clone());
+            let _ = indexer.index_workspace(Path::new("."));
+            tui::run_dashboard(storage, graph)?;
+        }
+        Some(Commands::Providers) => {
+            print_providers(&config);
+        }
+        Some(Commands::Models { provider }) => {
+            let provider_name = provider
+                .or_else(|| config.default_provider.clone())
+                .unwrap_or_else(|| "gemini".to_string());
+
+            println!("Models for provider '{}':", provider_name);
+            println!("-----------------------------");
+
+            match provider_name.to_lowercase().as_str() {
+                "gemini" => {
+                    if let Some(key) = &config.gemini_api_key {
+                        let p = GeminiProvider::new(key.clone());
+                        match p.list_models().await {
+                            Ok(models) => {
+                                for m in models {
+                                    println!(
+                                        "  • {:<25} ({})",
+                                        m.id,
+                                        m.description.unwrap_or_default()
+                                    );
+                                }
+                            }
+                            Err(_) => {
+                                print_recommended_gemini();
+                            }
+                        }
+                    } else {
+                        print_recommended_gemini();
+                    }
+                }
+                "openrouter" => {
+                    if let Some(key) = &config.openrouter_api_key {
+                        let p = OpenRouterProvider::new(key.clone());
+                        match p.list_models().await {
+                            Ok(models) => {
+                                for m in models.iter().take(20) {
+                                    println!(
+                                        "  • {:<35} ({})",
+                                        m.id,
+                                        m.description.clone().unwrap_or_default()
+                                    );
+                                }
+                            }
+                            Err(_) => {
+                                print_recommended_openrouter();
+                            }
+                        }
+                    } else {
+                        print_recommended_openrouter();
+                    }
+                }
+                "mistral" => {
+                    if let Some(key) = &config.mistral_api_key {
+                        let p = MistralProvider::new(key.clone());
+                        match p.list_models().await {
+                            Ok(models) => {
+                                for m in models {
+                                    println!(
+                                        "  • {:<25} ({})",
+                                        m.id,
+                                        m.description.unwrap_or_default()
+                                    );
+                                }
+                            }
+                            Err(_) => {
+                                print_recommended_mistral();
+                            }
+                        }
+                    } else {
+                        print_recommended_mistral();
+                    }
+                }
+                other => {
+                    eprintln!(
+                        "Unknown provider '{}'. Supported: gemini, openrouter, mistral",
+                        other
+                    );
+                }
+            }
+        }
+        Some(Commands::Config { action }) => match action {
+            ConfigAction::Show => {
+                println!("Conets Configuration:");
+                println!("---------------------");
+                println!(
+                    "Default Provider: {}",
+                    config
+                        .default_provider
+                        .as_deref()
+                        .unwrap_or("None (gemini default)")
+                );
+                println!(
+                    "Default Model:    {}",
+                    config.default_model.as_deref().unwrap_or("None")
+                );
+                println!(
+                    "Gemini API Key:    {}",
+                    mask_secret(config.gemini_api_key.as_deref())
+                );
+                println!(
+                    "OpenRouter Key:    {}",
+                    mask_secret(config.openrouter_api_key.as_deref())
+                );
+                println!(
+                    "Mistral API Key:   {}",
+                    mask_secret(config.mistral_api_key.as_deref())
+                );
+                println!(
+                    "Config File:       {}",
+                    Config::default_config_path().display()
+                );
+            }
+            ConfigAction::SetKey { provider, key } => {
+                config.set_key(&provider, key)?;
+                println!(
+                    "Successfully saved API key for provider '{}' to {}",
+                    provider,
+                    Config::default_config_path().display()
+                );
+            }
+            ConfigAction::SetProvider { provider } => {
+                config.default_provider = Some(provider.clone());
+                config.save()?;
+                println!("Default provider set to '{}'", provider);
+            }
+            ConfigAction::SetModel { model } => {
+                config.default_model = Some(model.clone());
+                config.save()?;
+                println!("Default model set to '{}'", model);
+            }
+        },
+        Some(Commands::Index) => {
+            let (storage, graph) = open_graph()?;
+            let indexer = Indexer::new(storage, graph);
+            println!("Indexing workspace...");
+            let start = std::time::Instant::now();
+            let stats = indexer.index_workspace(Path::new("."))?;
+            let duration = start.elapsed();
+            println!("✓ Indexing complete in {:.2?}", duration);
+            println!("  Files scanned: {}", stats.files_scanned);
+            println!("  Files indexed: {}", stats.files_indexed);
+            println!("  Files skipped: {}", stats.files_skipped);
+            println!("  Nodes created: {}", stats.nodes_created);
+            println!("  Edges created: {}", stats.edges_created);
+        }
+        Some(Commands::Graph { action }) => {
+            let (_, graph) = open_graph()?;
+            match action.unwrap_or(GraphAction::Overview) {
+                GraphAction::Overview => {
+                    let overview = graph.get_project_overview()?;
+                    println!("Codebase Graph Overview:");
+                    println!("------------------------");
+                    println!("Total nodes: {}", overview.total_nodes);
+                    println!("Total files: {}", overview.total_files);
+                    println!("\nTracked Modules:");
+                    for m in &overview.modules {
+                        println!("  • {}", m);
+                    }
+                    println!("\nTracked Files:");
+                    for f in &overview.files {
+                        println!("  • {}", f);
+                    }
+                }
+                GraphAction::Export { format, output } => {
+                    let content = match format.to_lowercase().as_str() {
+                        "dot" | "graphviz" => graph.export_graph_dot()?,
+                        _ => serde_json::to_string_pretty(&graph.export_graph_json()?)?,
+                    };
+                    if let Some(out_path) = output {
+                        fs::write(&out_path, &content)?;
+                        println!("Graph successfully exported to {}", out_path);
+                    } else {
+                        println!("{}", content);
+                    }
+                }
+                GraphAction::Expand { node_id, depth } => {
+                    let neighborhood = graph.expand_neighborhood(&node_id, depth, 30)?;
+                    println!(
+                        "Graph Expansion for node: {} ({})",
+                        neighborhood.root.name,
+                        neighborhood.root.kind.to_string()
+                    );
+                    println!(
+                        "Path: {}:{:?}",
+                        neighborhood.root.path, neighborhood.root.start_line
+                    );
+                    println!("\nConnected Nodes ({}):", neighborhood.nodes.len());
+                    for n in &neighborhood.nodes {
+                        println!("  • {} ({}) [{}]", n.name, n.kind.to_string(), n.path);
+                    }
+                    println!("\nConnected Edges ({}):", neighborhood.edges.len());
+                    for e in &neighborhood.edges {
+                        println!(
+                            "  • {} --[{}]--> {}",
+                            e.source_id,
+                            e.kind.to_string(),
+                            e.target_id
+                        );
+                    }
+                }
+                GraphAction::Callers { symbol_id } => {
+                    let callers = graph.get_callers(&symbol_id)?;
+                    println!("Callers of {}:", symbol_id);
+                    if callers.is_empty() {
+                        println!("  (No indexed callers found)");
+                    } else {
+                        for c in callers {
+                            println!(
+                                "  • {} ({}) at {}:{:?}",
+                                c.name,
+                                c.kind.to_string(),
+                                c.path,
+                                c.start_line
+                            );
+                        }
+                    }
+                }
+                GraphAction::Callees { symbol_id } => {
+                    let callees = graph.get_callees(&symbol_id)?;
+                    println!("Callees of {}:", symbol_id);
+                    if callees.is_empty() {
+                        println!("  (No indexed callees found)");
+                    } else {
+                        for c in callees {
+                            println!(
+                                "  • {} ({}) at {}:{:?}",
+                                c.name,
+                                c.kind.to_string(),
+                                c.path,
+                                c.start_line
+                            );
+                        }
+                    }
+                }
+                GraphAction::Impact { target, depth } => {
+                    let impacted = graph.get_impacted_nodes(&target, depth)?;
+                    println!("Change Impact Analysis for '{}' (depth {}):", target, depth);
+                    if impacted.is_empty() {
+                        println!("  No dependent symbols or modules detected.");
+                    } else {
+                        println!("  Potentially impacted entities ({}):", impacted.len());
+                        for n in impacted {
+                            println!(
+                                "  • {} ({}) in {}:{:?}",
+                                n.name,
+                                n.kind.to_string(),
+                                n.path,
+                                n.start_line
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        Some(Commands::Search { query }) => {
+            let (storage, graph) = open_graph()?;
+            let tool = tools::SearchCodeTool;
+            let guard = Arc::new(WorkspaceGuard::new(".", PermissionLevel::ReadOnly)?);
+            let ctx = ToolContext {
+                workspace_dir: ".".to_string(),
+                storage: Some(storage),
+                graph: Some(graph),
+                guard: Some(guard),
+            };
+            let res = tool
+                .execute(serde_json::json!({ "query": query }), &ctx)
+                .await?;
+            println!("{}", serde_json::to_string_pretty(&res)?);
+        }
+        Some(Commands::Inspect { symbol }) => {
+            let (_, graph) = open_graph()?;
+            let nodes = graph.find_symbol(&symbol)?;
+            if nodes.is_empty() {
+                println!("No symbols found matching '{}'", symbol);
+            } else {
+                for node in nodes {
+                    println!("\nSymbol: {} ({})", node.name, node.kind.to_string());
+                    println!("Path:   {}:{:?}", node.path, node.start_line);
+                    let callers = graph.get_callers(&node.id)?;
+                    if !callers.is_empty() {
+                        println!("Callers:");
+                        for c in callers {
+                            println!("  ← {}", c.name);
+                        }
+                    }
+                    let callees = graph.get_callees(&node.id)?;
+                    if !callees.is_empty() {
+                        println!("Callees:");
+                        for c in callees {
+                            println!("  → {}", c.name);
+                        }
+                    }
+                }
+            }
+        }
+        Some(Commands::Ask {
+            prompt,
+            provider,
+            model,
+        }) => {
+            run_agent(prompt, provider, model, &mut config).await?;
+        }
+        None => {
+            if let Some(prompt) = cli.prompt {
+                run_agent(prompt, cli.provider, cli.model, &mut config).await?;
+            } else {
+                run_interactive_repl(cli.provider, cli.model, &mut config).await?;
+            }
+        }
+    }
+
+    Ok(())
+}
+
+fn print_recommended_gemini() {
+    println!("Recommended Gemini Models:");
+    println!("  • gemini-3.1-flash-lite  (Fast, high-quota coding model)");
+    println!("  • gemini-2.5-flash       (Ultra-fast multimodal reasoning)");
+    println!("  • gemini-2.5-pro         (Deep reasoning and review model)");
+}
+
+fn print_recommended_openrouter() {
+    println!("Recommended OpenRouter Models:");
+    println!("  • anthropic/claude-3.5-sonnet (Primary coding model)");
+    println!("  • google/gemini-2.5-flash    (Low-cost fast exploration)");
+    println!("  • qwen/qwen-2.5-coder-32b-instruct (Cost-efficient code generation)");
+    println!("  • deepseek/deepseek-chat     (High performance coding)");
+}
+
+fn print_recommended_mistral() {
+    println!("Recommended Mistral Models:");
+    println!("  • codestral-latest      (Purpose-built coding model, 256k context)");
+    println!("  • mistral-large-latest  (High-reasoning flagship model, 128k context)");
+    println!("  • mistral-small-latest  (Low-cost exploration, 32k context)");
+}
+
+fn mask_secret(secret: Option<&str>) -> String {
+    match secret {
+        Some(s) if s.len() > 8 => {
+            format!("{}...{}", &s[..4], &s[s.len() - 4..])
+        }
+        Some(_) => "Configured (masked)".to_string(),
+        None => "Not configured".to_string(),
+    }
+}
+
+fn print_providers(config: &Config) {
+    println!("Configured Providers:");
+    println!("---------------------");
+    println!(
+        "• Google Gemini: {}",
+        if config.gemini_api_key.is_some() {
+            "Configured (Native Tool Calling, Fast inference)"
+        } else {
+            "Not configured (Run `conets config set-key gemini <KEY>` or set GEMINI_API_KEY)"
+        }
+    );
+    println!(
+        "• OpenRouter:    {}",
+        if config.openrouter_api_key.is_some() {
+            "Configured (Multi-model routing, Native Tool Calling)"
+        } else {
+            "Not configured (Run `conets config set-key openrouter <KEY>` or set OPENROUTER_API_KEY)"
+        }
+    );
+    println!(
+        "• Mistral API:   {}",
+        if config.mistral_api_key.is_some() {
+            "Configured (Native Tool Calling, Code models)"
+        } else {
+            "Not configured (Run `conets config set-key mistral <KEY>` or set MISTRAL_API_KEY)"
+        }
+    );
+}
+
+fn prompt_for_key(provider_name: &str) -> anyhow::Result<String> {
+    print!(
+        "No API key found for {}. Please enter your {} API key: ",
+        provider_name, provider_name
+    );
+    io::stdout().flush()?;
+    let mut input = String::new();
+    io::stdin().read_line(&mut input)?;
+    let key = input.trim().to_string();
+    if key.is_empty() {
+        return Err(anyhow::anyhow!("No API key entered. Operation cancelled."));
+    }
+    Ok(key)
+}
+
+fn prompt_to_save_key(config: &mut Config, provider_name: &str, key: &str) -> anyhow::Result<()> {
+    print!(
+        "Save this API key to your configuration file ({})? [Y/n]: ",
+        Config::default_config_path().display()
+    );
+    io::stdout().flush()?;
+    let mut answer = String::new();
+    io::stdin().read_line(&mut answer)?;
+    let trimmed = answer.trim().to_lowercase();
+    if trimmed.is_empty() || trimmed == "y" || trimmed == "yes" {
+        config.set_key(provider_name, key.to_string())?;
+        println!(
+            "Key successfully saved to {}",
+            Config::default_config_path().display()
+        );
+    }
+    Ok(())
+}
+
+fn resolve_provider_and_model(
+    preferred_provider: Option<String>,
+    preferred_model: Option<String>,
+    config: &mut Config,
+) -> anyhow::Result<(String, String, Arc<dyn Provider>)> {
+    let provider_name = preferred_provider
+        .or_else(|| config.default_provider.clone())
+        .unwrap_or_else(|| {
+            if config.gemini_api_key.is_some() {
+                "gemini".to_string()
+            } else if config.openrouter_api_key.is_some() {
+                "openrouter".to_string()
+            } else if config.mistral_api_key.is_some() {
+                "mistral".to_string()
+            } else {
+                "gemini".to_string()
+            }
+        });
+
+    let (provider, default_model): (Arc<dyn Provider>, String) =
+        match provider_name.to_lowercase().as_str() {
+            "gemini" => {
+                let key = match &config.gemini_api_key {
+                    Some(k) => k.clone(),
+                    None => {
+                        let entered_key = prompt_for_key("gemini")?;
+                        prompt_to_save_key(config, "gemini", &entered_key)?;
+                        entered_key
+                    }
+                };
+                (
+                    Arc::new(GeminiProvider::new(key)),
+                    "gemini-3.1-flash-lite".to_string(),
+                )
+            }
+            "openrouter" => {
+                let key = match &config.openrouter_api_key {
+                    Some(k) => k.clone(),
+                    None => {
+                        let entered_key = prompt_for_key("openrouter")?;
+                        prompt_to_save_key(config, "openrouter", &entered_key)?;
+                        entered_key
+                    }
+                };
+                (
+                    Arc::new(OpenRouterProvider::new(key)),
+                    "anthropic/claude-3.5-sonnet".to_string(),
+                )
+            }
+            "mistral" => {
+                let key = match &config.mistral_api_key {
+                    Some(k) => k.clone(),
+                    None => {
+                        let entered_key = prompt_for_key("mistral")?;
+                        prompt_to_save_key(config, "mistral", &entered_key)?;
+                        entered_key
+                    }
+                };
+                (
+                    Arc::new(MistralProvider::new(key)),
+                    "codestral-latest".to_string(),
+                )
+            }
+            other => {
+                return Err(anyhow::anyhow!(
+                    "Unsupported provider: '{}'. Supported: gemini, openrouter, mistral",
+                    other
+                ));
+            }
+        };
+
+    let model = preferred_model
+        .or_else(|| config.default_model.clone())
+        .unwrap_or(default_model);
+
+    Ok((provider_name, model, provider))
+}
+
+async fn run_interactive_repl(
+    preferred_provider: Option<String>,
+    preferred_model: Option<String>,
+    config: &mut Config,
+) -> anyhow::Result<()> {
+    let (provider_name, model, provider) =
+        resolve_provider_and_model(preferred_provider, preferred_model, config)?;
+
+    let (storage, graph) = open_graph()?;
+    let indexer = Indexer::new(storage.clone(), graph.clone());
+    let _ = indexer.index_workspace(Path::new("."));
+
+    let mut session = tui::ReplSession::new(
+        config.clone(),
+        storage,
+        graph,
+        provider_name,
+        model,
+        provider,
+    )?;
+
+    session.run().await
+}
+
+async fn run_agent(
+    prompt: String,
+    preferred_provider: Option<String>,
+    preferred_model: Option<String>,
+    config: &mut Config,
+) -> anyhow::Result<()> {
+    let (provider_name, model, provider) =
+        resolve_provider_and_model(preferred_provider, preferred_model, config)?;
+
+    // Open graph and auto-index
+    let (storage, graph) = open_graph()?;
+    let indexer = Indexer::new(storage.clone(), graph.clone());
+    let _ = indexer.index_workspace(Path::new("."));
+
+    let is_greeting = context::ContextPipeline::is_greeting(&prompt);
+
+    // Context Engine pipeline (hybrid graph + lexical retrieval)
+    let context_pipeline = context::ContextPipeline::new(graph.clone(), ".".to_string());
+    let assembled = context_pipeline.retrieve(&prompt, 3000)?;
+    let context_prefix = assembled.to_prompt_text();
+
+    let tools = if is_greeting {
+        Vec::new()
+    } else {
+        default_tools()
+    };
+
+    let system_prompt = "You are Conets, a terminal-native Rust AI coding agent.\n\
+        PRIMARY DIRECTIVES:\n\
+        - CONVERSATIONAL GREETINGS & PLEASANTRIES: For simple greetings (e.g., 'hey', 'hello', 'hi'), casual chat, or general questions about what you are, respond DIRECTLY and CONCISELY in a single turn without calling any tools.\n\
+        - TOOL USAGE: Invoke tools ONLY when the user explicitly or implicitly requests navigating, inspecting, analyzing, building, testing, or modifying code.\n\
+        - CODING WORKFLOW:\n\
+          1. When asked to index, analyze, or build the codebase graph, use the `index_workspace` tool directly.\n\
+          2. Locate and inspect code using codebase graph tools (`find_symbol`, `get_callers`, `get_callees`, `expand_graph`) and `read_file`.\n\
+          3. Make precise, surgical modifications using `apply_patch`, or `edit_file`/`create_file` when needed.\n\
+          4. Verify modifications with `run_build` or `run_tests`, and inspect changes using `inspect_git_status` or `inspect_diff`.\n\
+          5. Analyze dependencies and impact using `analyze_impact`.\n\
+        - MINIMAL EXECUTION: Execute only the minimal required tools to fulfill the user's intent. Do NOT run exploratory file searches when not requested.".to_string();
+
+    let agent = Agent::new(provider, tools, model.clone())
+        .with_system_prompt(system_prompt)
+        .with_progress_hook(Arc::new(|msg| {
+            println!("{}", msg);
+        }));
+
+    let guard = Arc::new(WorkspaceGuard::new(".", PermissionLevel::FullAutonomy)?);
+    let context = ToolContext {
+        workspace_dir: ".".to_string(),
+        storage: Some(storage),
+        graph: Some(graph),
+        guard: Some(guard),
+    };
+
+    println!("--- Conets Agent Session ---");
+    println!("Provider: {}", provider_name);
+    println!("Model:    {}", model);
+    println!("Prompt:   {}", prompt);
+    if !assembled.items.is_empty() {
+        println!(
+            "Context:  {} item(s) pre-retrieved (est. {} tokens, budget: {})",
+            assembled.items.len(),
+            assembled.total_tokens,
+            assembled.budget
+        );
+    }
+    println!("----------------------------");
+
+    let final_prompt = if context_prefix.is_empty() {
+        prompt
+    } else {
+        format!("{}\n\nTask:\n{}", context_prefix, prompt)
+    };
+
+    match agent.run(final_prompt, &context).await {
+        Ok(result) => {
+            println!("\n--- Completed ---");
+            println!("{}", result.content);
+            println!("\n{}", result.report);
+        }
+        Err(e) => {
+            eprintln!("\nAgent error: {}", e);
+        }
+    }
+
+    Ok(())
+}

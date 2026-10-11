@@ -1,0 +1,15 @@
+[package]
+name = "agent"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+conets_core = { path = "../conets_core" }
+providers = { path = "../providers" }
+tools = { path = "../tools" }
+observability = { path = "../observability" }
+tokio = { workspace = true }
+tracing = { workspace = true }
+anyhow = { workspace = true }
+serde_json = { workspace = true }
+async-trait.workspace = true

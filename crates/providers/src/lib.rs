@@ -1,0 +1,103 @@
+pub mod gemini;
+pub mod mistral;
+pub mod openrouter;
+
+use conets_core::errors::ConetsError;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProviderCapabilities {
+    pub supports_tool_calling: bool,
+    pub supports_streaming: bool,
+    pub native_context_caching: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModelInfo {
+    pub id: String,
+    pub name: Option<String>,
+    pub description: Option<String>,
+    pub context_length: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Message {
+    pub role: Role,
+    pub content: String,
+    pub tool_calls: Option<Vec<ToolCall>>,
+    pub tool_results: Option<Vec<ToolResult>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Role {
+    System,
+    User,
+    Assistant,
+    Tool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ToolCall {
+    pub id: String,
+    pub name: String,
+    pub arguments: serde_json::Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thought_signature: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ToolResult {
+    pub tool_call_id: String,
+    pub name: String,
+    pub result: serde_json::Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToolDefinition {
+    pub name: String,
+    pub description: String,
+    pub parameters: serde_json::Value, // JSON schema
+}
+
+#[derive(Debug, Clone)]
+pub struct CompletionRequest {
+    pub model: String,
+    pub messages: Vec<Message>,
+    pub tools: Vec<ToolDefinition>,
+    pub temperature: Option<f32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct UsageMetrics {
+    pub input_tokens: u32,
+    pub output_tokens: u32,
+    pub cached_tokens: Option<u32>,
+    pub total_cost_estimate: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum FinishReason {
+    Stop,
+    ToolCalls,
+    Length,
+    Error(String),
+}
+
+#[derive(Debug, Clone)]
+pub struct CompletionResponse {
+    pub id: String,
+    pub content: Option<String>,
+    pub tool_calls: Vec<ToolCall>,
+    pub usage: UsageMetrics,
+    pub finish_reason: FinishReason,
+}
+
+#[async_trait::async_trait]
+pub trait Provider: Send + Sync {
+    fn capabilities(&self) -> ProviderCapabilities;
+    async fn complete(&self, request: CompletionRequest) -> Result<CompletionResponse, ConetsError>;
+    async fn list_models(&self) -> Result<Vec<ModelInfo>, ConetsError> {
+        Ok(vec![])
+    }
+}

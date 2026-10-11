@@ -1,0 +1,21 @@
+[package]
+name = "cli"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+conets_core = { path = "../conets_core" }
+providers = { path = "../providers" }
+storage = { path = "../storage" }
+graph = { path = "../graph" }
+indexer = { path = "../indexer" }
+tools = { path = "../tools" }
+agent = { path = "../agent" }
+safety = { path = "../safety" }
+tui = { path = "../tui" }
+tokio = { workspace = true }
+anyhow = { workspace = true }
+clap = { workspace = true }
+tracing-subscriber = { workspace = true }
+serde_json = { workspace = true }
+context = { path = "../context" }

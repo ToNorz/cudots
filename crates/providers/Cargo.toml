@@ -1,0 +1,14 @@
+[package]
+name = "providers"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+conets_core = { path = "../conets_core" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+async-trait = { workspace = true }
+reqwest = { workspace = true }
+thiserror = { workspace = true }
+uuid = { version = "1.28.0", features = ["v4"] }
+tokio = { workspace = true }

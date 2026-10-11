@@ -1,0 +1,354 @@
+use crate::{
+    CompletionRequest, CompletionResponse, FinishReason, Message, ModelInfo, Provider,
+    ProviderCapabilities, Role, ToolCall, UsageMetrics,
+};
+use async_trait::async_trait;
+use conets_core::errors::ConetsError;
+use reqwest::Client;
+use serde::{Deserialize, Serialize};
+
+pub struct OpenRouterProvider {
+    client: Client,
+    api_key: String,
+    base_url: String,
+}
+
+impl OpenRouterProvider {
+    pub fn new(api_key: String) -> Self {
+        Self {
+            client: Client::new(),
+            api_key,
+            base_url: "https://openrouter.ai/api/v1/chat/completions".to_string(),
+        }
+    }
+
+    pub fn with_base_url(mut self, url: String) -> Self {
+        self.base_url = url;
+        self
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct ChatMessage {
+    pub role: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub content: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_calls: Option<Vec<ChatToolCall>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_call_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct ChatToolCall {
+    pub id: String,
+    #[serde(rename = "type")]
+    pub call_type: String,
+    pub function: ChatFunctionCall,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct ChatFunctionCall {
+    pub name: String,
+    pub arguments: String,
+}
+
+#[derive(Serialize, Debug)]
+pub struct ChatTool {
+    #[serde(rename = "type")]
+    pub tool_type: String,
+    pub function: ChatFunctionDefinition,
+}
+
+#[derive(Serialize, Debug)]
+pub struct ChatFunctionDefinition {
+    pub name: String,
+    pub description: String,
+    pub parameters: serde_json::Value,
+}
+
+#[derive(Serialize, Debug)]
+pub struct ChatRequest {
+    pub model: String,
+    pub messages: Vec<ChatMessage>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tools: Option<Vec<ChatTool>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub temperature: Option<f32>,
+}
+
+#[derive(Deserialize, Debug)]
+pub struct ChatResponse {
+    pub id: Option<String>,
+    pub choices: Option<Vec<ChatChoice>>,
+    pub usage: Option<ChatUsage>,
+    pub error: Option<ChatError>,
+}
+
+#[derive(Deserialize, Debug)]
+pub struct ChatChoice {
+    pub message: ChatChoiceMessage,
+    pub finish_reason: Option<String>,
+}
+
+#[allow(dead_code)]
+#[derive(Deserialize, Debug)]
+pub struct ChatChoiceMessage {
+    pub role: String,
+    pub content: Option<String>,
+    pub tool_calls: Option<Vec<ChatToolCall>>,
+}
+
+#[allow(dead_code)]
+#[derive(Deserialize, Debug)]
+pub struct ChatUsage {
+    pub prompt_tokens: Option<u32>,
+    pub completion_tokens: Option<u32>,
+    pub total_tokens: Option<u32>,
+}
+
+#[allow(dead_code)]
+#[derive(Deserialize, Debug)]
+pub struct ChatError {
+    pub message: String,
+    pub code: Option<serde_json::Value>,
+}
+
+pub fn convert_messages_to_chat_messages(messages: Vec<Message>) -> Vec<ChatMessage> {
+    let mut out = Vec::new();
+    for msg in messages {
+        match msg.role {
+            Role::System => {
+                out.push(ChatMessage {
+                    role: "system".to_string(),
+                    content: Some(msg.content),
+                    tool_calls: None,
+                    tool_call_id: None,
+                    name: None,
+                });
+            }
+            Role::User => {
+                out.push(ChatMessage {
+                    role: "user".to_string(),
+                    content: Some(msg.content),
+                    tool_calls: None,
+                    tool_call_id: None,
+                    name: None,
+                });
+            }
+            Role::Assistant => {
+                let tool_calls = msg.tool_calls.map(|tcs| {
+                    tcs.into_iter()
+                        .map(|tc| ChatToolCall {
+                            id: tc.id,
+                            call_type: "function".to_string(),
+                            function: ChatFunctionCall {
+                                name: tc.name,
+                                arguments: tc.arguments.to_string(),
+                            },
+                        })
+                        .collect()
+                });
+                out.push(ChatMessage {
+                    role: "assistant".to_string(),
+                    content: if msg.content.is_empty() {
+                        None
+                    } else {
+                        Some(msg.content)
+                    },
+                    tool_calls,
+                    tool_call_id: None,
+                    name: None,
+                });
+            }
+            Role::Tool => {
+                if let Some(results) = msg.tool_results {
+                    for res in results {
+                        out.push(ChatMessage {
+                            role: "tool".to_string(),
+                            content: Some(res.result.to_string()),
+                            tool_calls: None,
+                            tool_call_id: Some(res.tool_call_id),
+                            name: Some(res.name),
+                        });
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn parse_chat_response(
+    data: ChatResponse,
+    default_id: &str,
+) -> Result<CompletionResponse, ConetsError> {
+    if let Some(err) = data.error {
+        return Err(ConetsError::ProviderError(format!("API error: {}", err.message)));
+    }
+
+    let mut choices = data.choices.unwrap_or_default();
+    let choice = choices
+        .pop()
+        .ok_or_else(|| ConetsError::ProviderError("No choices returned in response".to_string()))?;
+
+    let mut tool_calls = Vec::new();
+    if let Some(tcs) = choice.message.tool_calls {
+        for tc in tcs {
+            let parsed_args: serde_json::Value = serde_json::from_str(&tc.function.arguments)
+                .unwrap_or_else(|_| serde_json::Value::String(tc.function.arguments));
+            tool_calls.push(ToolCall {
+                id: tc.id,
+                name: tc.function.name,
+                arguments: parsed_args,
+                thought_signature: None,
+            });
+        }
+    }
+
+    let finish_reason = match choice.finish_reason.as_deref() {
+        Some("stop") => FinishReason::Stop,
+        Some("tool_calls") | Some("function_call") => FinishReason::ToolCalls,
+        Some("length") => FinishReason::Length,
+        Some(other) => {
+            if !tool_calls.is_empty() {
+                FinishReason::ToolCalls
+            } else {
+                FinishReason::Error(other.to_string())
+            }
+        }
+        None => {
+            if !tool_calls.is_empty() {
+                FinishReason::ToolCalls
+            } else {
+                FinishReason::Stop
+            }
+        }
+    };
+
+    let usage = UsageMetrics {
+        input_tokens: data.usage.as_ref().and_then(|u| u.prompt_tokens).unwrap_or(0),
+        output_tokens: data.usage.as_ref().and_then(|u| u.completion_tokens).unwrap_or(0),
+        cached_tokens: None,
+        total_cost_estimate: None,
+    };
+
+    Ok(CompletionResponse {
+        id: data.id.unwrap_or_else(|| default_id.to_string()),
+        content: choice.message.content,
+        tool_calls,
+        usage,
+        finish_reason,
+    })
+}
+
+#[derive(Deserialize)]
+struct OpenRouterModelsResp {
+    data: Option<Vec<OpenRouterModelItem>>,
+}
+
+#[derive(Deserialize)]
+struct OpenRouterModelItem {
+    id: String,
+    name: Option<String>,
+    description: Option<String>,
+    context_length: Option<u32>,
+}
+
+#[async_trait]
+impl Provider for OpenRouterProvider {
+    fn capabilities(&self) -> ProviderCapabilities {
+        ProviderCapabilities {
+            supports_tool_calling: true,
+            supports_streaming: false,
+            native_context_caching: true,
+        }
+    }
+
+    async fn complete(&self, request: CompletionRequest) -> Result<CompletionResponse, ConetsError> {
+        let messages = convert_messages_to_chat_messages(request.messages);
+        let tools = if request.tools.is_empty() {
+            None
+        } else {
+            Some(
+                request
+                    .tools
+                    .into_iter()
+                    .map(|t| ChatTool {
+                        tool_type: "function".to_string(),
+                        function: ChatFunctionDefinition {
+                            name: t.name,
+                            description: t.description,
+                            parameters: t.parameters,
+                        },
+                    })
+                    .collect(),
+            )
+        };
+
+        let req_body = ChatRequest {
+            model: request.model,
+            messages,
+            tools,
+            temperature: request.temperature,
+        };
+
+        let res = self
+            .client
+            .post(&self.base_url)
+            .header("Authorization", format!("Bearer {}", self.api_key))
+            .header("HTTP-Referer", "https://github.com/norz/conets")
+            .header("X-Title", "Conets Coding Agent")
+            .json(&req_body)
+            .send()
+            .await
+            .map_err(|e| ConetsError::ProviderError(e.to_string()))?;
+
+        if !res.status().is_success() {
+            let text = res.text().await.unwrap_or_default();
+            return Err(ConetsError::ProviderError(format!("OpenRouter API error: {}", text)));
+        }
+
+        let data: ChatResponse = res
+            .json()
+            .await
+            .map_err(|e| ConetsError::ProviderError(e.to_string()))?;
+
+        let fallback_id = format!("gen-{}", uuid::Uuid::new_v4());
+        parse_chat_response(data, &fallback_id)
+    }
+
+    async fn list_models(&self) -> Result<Vec<ModelInfo>, ConetsError> {
+        let url = "https://openrouter.ai/api/v1/models";
+        let res = self
+            .client
+            .get(url)
+            .header("Authorization", format!("Bearer {}", self.api_key))
+            .send()
+            .await
+            .map_err(|e| ConetsError::ProviderError(e.to_string()))?;
+
+        if !res.status().is_success() {
+            let text = res.text().await.unwrap_or_default();
+            return Err(ConetsError::ProviderError(format!("OpenRouter ListModels error: {}", text)));
+        }
+
+        let data: OpenRouterModelsResp = res
+            .json()
+            .await
+            .map_err(|e| ConetsError::ProviderError(e.to_string()))?;
+
+        let mut out = Vec::new();
+        for m in data.data.unwrap_or_default() {
+            out.push(ModelInfo {
+                id: m.id,
+                name: m.name,
+                description: m.description,
+                context_length: m.context_length,
+            });
+        }
+        Ok(out)
+    }
+}

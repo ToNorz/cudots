@@ -1,0 +1,29 @@
+# Conets Architecture Proposal
+
+## 1. Overview
+Conets is a terminal-native AI coding harness built in Rust. It utilizes a shared codebase graph, native tool-calling, and explicit context retrieval to provide an accurate, token-efficient, and autonomous coding assistant.
+
+## 2. Workspace Structure
+Conets is designed as a Cargo workspace with the following crates to ensure modularity:
+
+- **cli**: Command-line interface handling user interaction, sessions, and visual outputs.
+- **core**: Shared primitives, configuration, error types, and application state.
+- **providers**: Provider adapters for Gemini, OpenRouter, and Mistral, standardizing API communication and tool calling.
+- **agent**: Agent orchestration, planning, loop execution, and progress tracking.
+- **tools**: The typed tool registry and execution implementations for codebase operations.
+- **indexer**: Source parsing and indexing using language-aware parsers.
+- **graph**: Graph representation (nodes/edges), traversal, and graph querying logic.
+- **context**: Context retrieval pipeline, token budgeting, deduplication, and context ranking.
+- **storage**: SQLite persistence layer for the graph, task states, and telemetry.
+- **safety**: Permission enforcement, sandbox isolation, and validation for filesystem/command operations.
+- **verification**: Diagnostic runners (tests, lint, build) and patch verification.
+- **observability**: Tracing, metric collection, and token/cost accounting.
+
+## 3. Data Flow
+1. **User Request**: The CLI captures the task and initializes an agent session.
+2. **Context Retrieval**: The agent retrieves project state and executes initial graph-based or lexical lookups (via `context` and `indexer`).
+3. **Model Interaction**: The agent submits the prompt and retrieved context to a provider adapter (via `providers`).
+4. **Tool Execution**: The provider responds with structured tool calls. The agent validates these (via `safety`) and routes them to `tools`.
+5. **Mutation & Verification**: Modifications trigger targeted verification (via `verification`).
+6. **State Update**: The codebase graph and task state are updated (via `graph` and `storage`).
+7. **Iteration**: The loop continues until the task is complete, an error is fatal, or loop prevention triggers.
