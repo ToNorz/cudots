@@ -28,6 +28,35 @@ impl Indexer {
         Self { storage, graph }
     }
 
+    pub fn is_source_file(path: &Path) -> bool {
+        if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+            matches!(
+                ext,
+                "rs" | "ts"
+                    | "tsx"
+                    | "js"
+                    | "jsx"
+                    | "py"
+                    | "go"
+                    | "java"
+                    | "c"
+                    | "cpp"
+                    | "cc"
+                    | "cxx"
+                    | "h"
+                    | "hpp"
+                    | "cs"
+                    | "rb"
+                    | "php"
+                    | "swift"
+                    | "kt"
+                    | "scala"
+            )
+        } else {
+            false
+        }
+    }
+
     pub fn is_ignored_path(path: &Path) -> bool {
         let components: Vec<_> = path
             .components()
@@ -37,12 +66,39 @@ impl Indexer {
             if comp.starts_with('.') && comp != "." {
                 return true;
             }
-            if comp == "target"
-                || comp == "node_modules"
-                || comp == "dist"
-                || comp == "build"
-                || comp == ".conets"
-            {
+            let comp_str = comp.as_ref();
+            if matches!(
+                comp_str,
+                "target"
+                    | "node_modules"
+                    | "vendor"
+                    | "venv"
+                    | ".venv"
+                    | "env"
+                    | ".env"
+                    | "virtualenv"
+                    | "__pycache__"
+                    | ".pytest_cache"
+                    | ".mypy_cache"
+                    | "deps"
+                    | "packages"
+                    | "Pods"
+                    | "Carthage"
+                    | ".cargo"
+                    | ".cunets"
+                    | ".conets"
+                    | "site-packages"
+                    | "bower_components"
+                    | "third_party"
+                    | "extern"
+                    | "external"
+                    | "dist"
+                    | "build"
+                    | "out"
+                    | "bin"
+                    | "obj"
+                    | ".git"
+            ) {
                 return true;
             }
         }
@@ -52,18 +108,34 @@ impl Indexer {
             || path_str.ends_with(".db-shm")
             || path_str.ends_with(".db-wal")
             || path_str.ends_with(".sqlite")
+            || path_str.ends_with(".lock")
+            || path_str.ends_with("-lock.json")
+            || path_str.ends_with(".lockb")
         {
             return true;
         }
 
-        if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
-            let binary_exts = [
-                "exe", "dll", "so", "dylib", "bin", "o", "a", "png", "jpg", "jpeg", "gif", "ico",
-                "pdf", "zip", "tar", "gz", "lock", "db", "sqlite",
-            ];
-            if binary_exts.contains(&ext) {
-                return true;
-            }
+        let file_name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        if matches!(
+            file_name.as_str(),
+            "Cargo.lock"
+                | "package-lock.json"
+                | "pnpm-lock.yaml"
+                | "yarn.lock"
+                | "bun.lockb"
+                | "poetry.lock"
+                | "Pipfile.lock"
+                | "composer.lock"
+        ) {
+            return true;
+        }
+
+        // Only index actual source code files in the codebase graph
+        if !Self::is_source_file(path) {
+            return true;
         }
 
         false
@@ -96,11 +168,31 @@ impl Indexer {
                     if name.starts_with('.') {
                         return false;
                     }
-                    if name == "target"
-                        || name == "node_modules"
-                        || name == "dist"
-                        || name == "build"
-                    {
+                    if matches!(
+                        name.as_ref(),
+                        "target"
+                            | "node_modules"
+                            | "vendor"
+                            | "venv"
+                            | ".venv"
+                            | "env"
+                            | "virtualenv"
+                            | "__pycache__"
+                            | "deps"
+                            | "packages"
+                            | "Pods"
+                            | "Carthage"
+                            | ".cargo"
+                            | ".cunets"
+                            | ".conets"
+                            | "dist"
+                            | "build"
+                            | "out"
+                            | "bin"
+                            | "obj"
+                            | "third_party"
+                            | "external"
+                    ) {
                         return false;
                     }
                 }
@@ -171,24 +263,24 @@ impl Indexer {
         let mut nodes = Vec::new();
         let mut edges = Vec::new();
 
-        // 1. Rust file analysis via syn
+        // 1. File node for the source code file
+        nodes.push(Node {
+            id: rel_path.to_string(),
+            name: Path::new(rel_path)
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_string(),
+            kind: NodeKind::File,
+            path: rel_path.to_string(),
+            start_line: Some(1),
+            end_line: Some(content.lines().count() as u32),
+            metadata: None,
+        });
+
+        // 2. Language-specific parsing
         if rel_path.ends_with(".rs") {
             rust_parser::parse_rust_file(rel_path, &content, &mut nodes, &mut edges);
-        } else {
-            // General file node for non-Rust files (e.g. Markdown, TOML, JSON)
-            nodes.push(Node {
-                id: format!("file:{}", rel_path),
-                name: Path::new(rel_path)
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .to_string(),
-                kind: NodeKind::File,
-                path: rel_path.to_string(),
-                start_line: Some(1),
-                end_line: Some(content.lines().count() as u32),
-                metadata: None,
-            });
         }
 
         Ok((nodes, edges))
@@ -236,5 +328,60 @@ mod tests {
         assert_eq!(stats2.files_scanned, 1);
         assert_eq!(stats2.files_indexed, 0);
         assert_eq!(stats2.files_skipped, 1);
+    }
+
+    #[test]
+    fn test_indexer_filters_dependencies_and_junk_calls() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("test.db");
+        let storage = Arc::new(Storage::open(db_path).unwrap());
+        let graph = Arc::new(CodebaseGraph::new(storage.clone()));
+        let indexer = Indexer::new(storage, graph.clone());
+
+        // Create ignored dependency files
+        let vendor_dir = dir.path().join("vendor");
+        fs::create_dir(&vendor_dir).unwrap();
+        fs::write(vendor_dir.join("lib.rs"), "pub fn vendor_fn() {}").unwrap();
+        fs::write(dir.path().join("Cargo.lock"), "# lockfile").unwrap();
+        fs::write(dir.path().join("README.md"), "# Readme").unwrap();
+
+        // Create real source file with junk calls and external imports
+        let file_path = dir.path().join("service.rs");
+        let mut file = File::create(&file_path).unwrap();
+        writeln!(
+            file,
+            r#"
+            use std::sync::Arc;
+            use crate::other::helper;
+
+            pub fn process_data(val: &str) -> String {{
+                let s = val.to_string();
+                let u = s.clone();
+                helper();
+                u
+            }}
+            "#
+        )
+        .unwrap();
+
+        let stats = indexer.index_workspace(dir.path()).unwrap();
+        // vendor/lib.rs, Cargo.lock, README.md must be ignored, only service.rs scanned & indexed
+        assert_eq!(stats.files_scanned, 1);
+        assert_eq!(stats.files_indexed, 1);
+
+        // Verify std::sync::Arc is NOT imported, but crate::other::helper IS
+        let (_nodes, edges) = indexer.index_file(&file_path, "service.rs").unwrap();
+        assert!(!edges.iter().any(|e| e.target_id.contains("std::sync::Arc")));
+        assert!(edges.iter().any(|e| e.target_id == "crate::other::helper"));
+
+        // Verify to_string and clone are NOT in Calls edges, but helper IS
+        let call_targets: Vec<_> = edges
+            .iter()
+            .filter(|e| e.kind == graph::EdgeKind::Calls)
+            .map(|e| e.target_id.as_str())
+            .collect();
+        assert!(!call_targets.contains(&"to_string"));
+        assert!(!call_targets.contains(&"clone"));
+        assert!(call_targets.contains(&"helper"));
     }
 }

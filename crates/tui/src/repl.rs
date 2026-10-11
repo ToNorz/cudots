@@ -3,8 +3,8 @@ use conets_core::Config;
 use context::ContextPipeline;
 use crossterm::{
     event::{
-        self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyModifiers,
-        MouseEvent, MouseEventKind,
+        self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+        Event, KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind,
     },
     execute,
     terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
@@ -281,7 +281,12 @@ impl ReplSession {
     pub async fn run(&mut self) -> Result<()> {
         enable_raw_mode()?;
         let mut stdout = io::stdout();
-        execute!(stdout, EnterAlternateScreen, EnableMouseCapture)?;
+        execute!(
+            stdout,
+            EnterAlternateScreen,
+            EnableMouseCapture,
+            EnableBracketedPaste
+        )?;
         let backend = CrosstermBackend::new(stdout);
         let mut terminal = Terminal::new(backend)?;
 
@@ -522,6 +527,9 @@ impl ReplSession {
                             break;
                         }
                     }
+                    Event::Paste(text) => {
+                        self.handle_paste(text);
+                    }
                     Event::Mouse(mouse) => {
                         self.handle_mouse(mouse);
                     }
@@ -536,7 +544,8 @@ impl ReplSession {
         execute!(
             terminal.backend_mut(),
             LeaveAlternateScreen,
-            DisableMouseCapture
+            DisableMouseCapture,
+            DisableBracketedPaste
         )?;
         terminal.show_cursor()?;
 
@@ -545,6 +554,40 @@ impl ReplSession {
 
     pub async fn run_loop(&mut self) -> Result<()> {
         self.run().await
+    }
+
+    fn handle_paste(&mut self, text: String) {
+        let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+        let mut chars: Vec<char> = self.input_buffer.chars().collect();
+        let paste_chars: Vec<char> = normalized.chars().collect();
+        let paste_len = paste_chars.len();
+
+        let insert_idx = self.cursor_position.min(chars.len());
+        chars.splice(insert_idx..insert_idx, paste_chars);
+
+        self.input_buffer = chars.into_iter().collect();
+        self.cursor_position += paste_len;
+    }
+
+    fn cursor_to_line_col(&self) -> (usize, usize, Vec<usize>) {
+        let chars: Vec<char> = self.input_buffer.chars().collect();
+        let mut line_starts = vec![0];
+        for (i, &ch) in chars.iter().enumerate() {
+            if ch == '\n' {
+                line_starts.push(i + 1);
+            }
+        }
+        let pos = self.cursor_position.min(chars.len());
+        let mut current_line = 0;
+        for (line_idx, &start) in line_starts.iter().enumerate() {
+            if pos >= start {
+                current_line = line_idx;
+            } else {
+                break;
+            }
+        }
+        let col = pos.saturating_sub(line_starts[current_line]);
+        (current_line, col, line_starts)
     }
 
     async fn handle_key(
@@ -569,6 +612,14 @@ impl ReplSession {
                 }
                 KeyCode::Char('l') => {
                     self.chat_entries.clear();
+                    return Ok(false);
+                }
+                KeyCode::Char('j') => {
+                    let mut chars: Vec<char> = self.input_buffer.chars().collect();
+                    let pos = self.cursor_position.min(chars.len());
+                    chars.insert(pos, '\n');
+                    self.input_buffer = chars.into_iter().collect();
+                    self.cursor_position += 1;
                     return Ok(false);
                 }
                 _ => {}
@@ -656,6 +707,16 @@ impl ReplSession {
                 }
             }
             KeyCode::Up => {
+                if self.input_buffer.contains('\n') {
+                    let (curr_line, curr_col, line_starts) = self.cursor_to_line_col();
+                    if curr_line > 0 {
+                        let prev_line_start = line_starts[curr_line - 1];
+                        let prev_line_len = line_starts[curr_line].saturating_sub(prev_line_start + 1);
+                        let target_col = curr_col.min(prev_line_len);
+                        self.cursor_position = prev_line_start + target_col;
+                        return Ok(false);
+                    }
+                }
                 // Command history up
                 if !self.history.is_empty() {
                     let next_idx = match self.history_index {
@@ -670,6 +731,21 @@ impl ReplSession {
                 }
             }
             KeyCode::Down => {
+                if self.input_buffer.contains('\n') {
+                    let (curr_line, curr_col, line_starts) = self.cursor_to_line_col();
+                    if curr_line + 1 < line_starts.len() {
+                        let next_line_start = line_starts[curr_line + 1];
+                        let chars: Vec<char> = self.input_buffer.chars().collect();
+                        let next_line_len = if curr_line + 2 < line_starts.len() {
+                            line_starts[curr_line + 2].saturating_sub(next_line_start + 1)
+                        } else {
+                            chars.len().saturating_sub(next_line_start)
+                        };
+                        let target_col = curr_col.min(next_line_len);
+                        self.cursor_position = next_line_start + target_col;
+                        return Ok(false);
+                    }
+                }
                 // Command history down
                 if let Some(idx) = self.history_index {
                     if idx + 1 < self.history.len() {
@@ -693,6 +769,18 @@ impl ReplSession {
                 self.cursor_position += 1;
             }
             KeyCode::Enter => {
+                if key.modifiers.contains(KeyModifiers::SHIFT)
+                    || key.modifiers.contains(KeyModifiers::ALT)
+                    || key.modifiers.contains(KeyModifiers::CONTROL)
+                {
+                    let mut chars: Vec<char> = self.input_buffer.chars().collect();
+                    let pos = self.cursor_position.min(chars.len());
+                    chars.insert(pos, '\n');
+                    self.input_buffer = chars.into_iter().collect();
+                    self.cursor_position += 1;
+                    return Ok(false);
+                }
+
                 let line = self.input_buffer.trim().to_string();
                 if !line.is_empty() {
                     self.history.push(line.clone());
@@ -1216,6 +1304,14 @@ impl ReplSession {
             0
         };
 
+        // Compute input prompt height dynamically based on line count (clamped between 3 and 8)
+        let prompt_line_count = if self.input_buffer.is_empty() {
+            1
+        } else {
+            self.input_buffer.split('\n').count()
+        };
+        let input_box_height = ((prompt_line_count as u16) + 2).clamp(3, 8);
+
         // Dynamically build layout constraints so only visible components get assigned heights
         let mut constraints = vec![
             Constraint::Length(3), // Header Bar
@@ -1230,8 +1326,8 @@ impl ReplSession {
             constraints.push(Constraint::Length(cmd_popup_height));
         }
 
-        // Input Prompt: Always visible with height 3
-        constraints.push(Constraint::Length(3));
+        // Input Prompt: dynamically sized to fit multi-line pasted text
+        constraints.push(Constraint::Length(input_box_height));
 
         let layout = Layout::default()
             .direction(Direction::Vertical)
@@ -1721,7 +1817,7 @@ impl ReplSession {
         );
 
         let bottom_hint = Span::styled(
-            " [Enter] Send | [Tab] Complete /cmd | [Ctrl+P] Pause | [PageUp/Dn] Scroll | [Ctrl+C] Exit ",
+            " [Enter] Send | [Shift+Enter] Newline | [Tab] Complete /cmd | [Ctrl+P] Pause | [Ctrl+C] Exit ",
             Style::default().fg(Theme::TEXT_DIM),
         );
 
@@ -1733,24 +1829,45 @@ impl ReplSession {
             .title(title)
             .title_bottom(bottom_hint);
 
-        // Display input with prompt indicator (no emojis)
-        let display_line = Line::from(vec![
-            Span::styled(
-                " > ",
-                Style::default()
-                    .fg(Theme::PRIMARY)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(&self.input_buffer, Style::default().fg(Theme::TEXT_BRIGHT)),
-        ]);
+        // Build display lines for input
+        let mut display_lines: Vec<Line> = Vec::new();
+        let raw_lines: Vec<&str> = if self.input_buffer.is_empty() {
+            vec![""]
+        } else {
+            self.input_buffer.split('\n').collect()
+        };
 
-        let paragraph = Paragraph::new(display_line).block(block);
+        for (idx, line_str) in raw_lines.iter().enumerate() {
+            let prefix = if idx == 0 {
+                Span::styled(
+                    " > ",
+                    Style::default()
+                        .fg(Theme::PRIMARY)
+                        .add_modifier(Modifier::BOLD),
+                )
+            } else {
+                Span::styled(
+                    " | ",
+                    Style::default().fg(Theme::PRIMARY_MUTED),
+                )
+            };
+            display_lines.push(Line::from(vec![
+                prefix,
+                Span::styled(line_str.to_string(), Style::default().fg(Theme::TEXT_BRIGHT)),
+            ]));
+        }
+
+        let paragraph = Paragraph::new(display_lines).block(block);
         frame.render_widget(paragraph, area);
 
         // Set visual terminal cursor
-        let cursor_x = area.x + 4 + (self.cursor_position as u16);
-        let cursor_y = area.y + 1;
-        if cursor_x < area.x + area.width.saturating_sub(1) {
+        let (curr_line, curr_col, _) = self.cursor_to_line_col();
+        let max_inner_height = area.height.saturating_sub(2);
+        let visible_line = (curr_line as u16).min(max_inner_height.saturating_sub(1));
+        let cursor_x = (area.x + 4 + curr_col as u16).min(area.x + area.width.saturating_sub(2));
+        let cursor_y = area.y + 1 + visible_line;
+
+        if cursor_x < area.x + area.width - 1 && cursor_y < area.y + area.height - 1 {
             frame.set_cursor_position((cursor_x, cursor_y));
         }
     }
@@ -1766,4 +1883,67 @@ fn current_timestamp() -> String {
     let mins = (now / 60) % 60;
     let secs = now % 60;
     format!("{:02}:{:02}:{:02}", hours, mins, secs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_bracketed_paste_and_multiline_cursor() {
+        let storage = Arc::new(storage::Storage::open(":memory:").unwrap());
+        let graph = Arc::new(graph::CodebaseGraph::new(storage.clone()));
+        let mut session = ReplSession {
+            config: conets_core::Config::default(),
+            storage,
+            graph,
+            provider_name: "test".to_string(),
+            model: "test".to_string(),
+            provider: Arc::new(providers::gemini::GeminiProvider::new("test".to_string())),
+            tools: Vec::new(),
+            guard: Arc::new(safety::WorkspaceGuard::new(std::path::PathBuf::from("."), safety::PermissionLevel::WorkspaceWrite).unwrap()),
+            tracker: observability::TokenTracker::new(0.0, 0.0),
+            messages: Vec::new(),
+            chat_entries: Vec::new(),
+            message_queue: VecDeque::new(),
+            streaming_response: None,
+            input_buffer: String::new(),
+            cursor_position: 0,
+            history: Vec::new(),
+            history_index: None,
+            agent_status: AgentStatus::Idle,
+            is_paused: Arc::new(AtomicBool::new(false)),
+            scroll_offset: 0,
+            auto_scroll: true,
+            spinner_idx: 0,
+            last_tick: Instant::now(),
+        };
+
+        // 1. Test multi-line bracketed paste
+        let pasted_text = "fn example() {\n    let a = 1;\n    println!(\"{}\", a);\n}".to_string();
+        session.handle_paste(pasted_text);
+
+        // Verify buffer has complete pasted code intact with newlines
+        assert_eq!(session.input_buffer, "fn example() {\n    let a = 1;\n    println!(\"{}\", a);\n}");
+        assert_eq!(session.cursor_position, session.input_buffer.chars().count());
+
+        // 2. Test cursor_to_line_col
+        let (line, col, line_starts) = session.cursor_to_line_col();
+        assert_eq!(line, 3);
+        assert_eq!(col, 1);
+        assert_eq!(line_starts.len(), 4);
+
+        // 3. Test cursor positioning at start of second line
+        session.cursor_position = line_starts[1];
+        let (line2, col2, _) = session.cursor_to_line_col();
+        assert_eq!(line2, 1);
+        assert_eq!(col2, 0);
+
+        // 4. Test paste with Windows CRLF newlines
+        session.input_buffer.clear();
+        session.cursor_position = 0;
+        session.handle_paste("line1\r\nline2\r\nline3".to_string());
+        assert_eq!(session.input_buffer, "line1\nline2\nline3");
+        assert_eq!(session.cursor_position, 17);
+    }
 }
