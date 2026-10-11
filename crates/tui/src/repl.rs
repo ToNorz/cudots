@@ -222,7 +222,7 @@ impl ReplSession {
               3. Make precise, surgical modifications using `apply_patch`, or `edit_file`/`create_file` when needed.\n\
               4. Verify modifications with `run_build` or `run_tests`, and inspect changes using `inspect_git_status` or `inspect_diff`.\n\
               5. Analyze dependencies and impact using `analyze_impact`.\n\
-              6. GIT COMMITS & CO-AUTHORING: When creating git commits (or suggesting git commands for GitHub or other platforms), use the `git_commit` tool or git commands with clear, conventional messages. ALWAYS append the Cunets co-author trailer:\n\
+              6. When committing changes with git, use the `git_commit` tool with a clear, conventional commit message and include the trailer:\n\
                  Co-authored-by: Cunets <195321707+Cunets@users.noreply.github.com>\n\
               7. RAW COMMANDS: Use `execute_command` to execute raw terminal/shell commands in the workspace when needed.\n\
             - MULTI-TURN CONTEXT: Remember conversational context across turns (e.g. if you asked for confirmation and the user replied 'yes', execute the pending action immediately).\n\
@@ -505,8 +505,8 @@ impl ReplSession {
                 }
             }
 
-            // Spinner Animation Tick (60ms for silky smooth animation)
-            if self.last_tick.elapsed() >= Duration::from_millis(60) {
+            // Spinner Animation Tick (slowed down for visibility)
+            if self.last_tick.elapsed() >= Duration::from_millis(150) {
                 self.spinner_idx = (self.spinner_idx + 1) % SPINNER_FRAMES.len();
                 self.last_tick = Instant::now();
             }
@@ -1064,7 +1064,7 @@ impl ReplSession {
                                 match verification::Verifier::git_commit(Path::new("."), &commit_msg, None, true).await {
                                     Ok(out) => {
                                         let content = if out.success {
-                                            format!("[done] Committed successfully with co-author Cunets:\n{}", out.stdout)
+                                            format!("[done] Committed successfully:\n{}", out.stdout)
                                         } else {
                                             format!("Git commit failed (exit code {:?}):\n{}", out.exit_code, out.stderr)
                                         };

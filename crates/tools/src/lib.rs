@@ -8,7 +8,7 @@ use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 use storage::Storage;
-use verification::{format_commit_message_with_coauthor, Verifier, CUNETS_COAUTHOR};
+use verification::Verifier;
 
 pub struct ToolContext {
     pub workspace_dir: String,
@@ -585,13 +585,13 @@ impl Tool for GitCommitTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: self.name().to_string(),
-            description: "Commit changes using git with a clear message and automatic Cunets co-author attribution (Co-authored-by: Cunets <195321707+Cunets@users.noreply.github.com>)".to_string(),
+            description: "Commit working tree changes using git with a descriptive commit message".to_string(),
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {
                     "message": {
                         "type": "string",
-                        "description": "Descriptive git commit message. The Cunets co-author trailer will be automatically appended."
+                        "description": "Git commit message"
                     },
                     "files": {
                         "type": "array",
@@ -642,9 +642,7 @@ impl Tool for GitCommitTool {
             "success": output.success,
             "exit_code": output.exit_code,
             "stdout": output.stdout,
-            "stderr": output.stderr,
-            "coauthor": CUNETS_COAUTHOR,
-            "commit_message": format_commit_message_with_coauthor(message)
+            "stderr": output.stderr
         }))
     }
 }
@@ -699,7 +697,7 @@ impl Tool for ExecuteCommandTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: self.name().to_string(),
-            description: "Execute raw shell/terminal commands in the workspace (e.g. git commands, cargo commands, linters). Note: For git commits, prefer git_commit to ensure proper co-author attribution.".to_string(),
+            description: "Execute raw shell/terminal commands in the workspace (e.g. git commands, cargo commands, linters)".to_string(),
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {
@@ -1224,10 +1222,9 @@ mod tests {
         assert_eq!(res["success"], true);
         assert!(res["stdout"].as_str().unwrap().contains("test_execution_tool"));
 
-        // Test GitCommitTool definition & coauthor trailer formatting
+        // Test GitCommitTool definition
         let commit_tool = GitCommitTool;
         let def = commit_tool.definition();
         assert_eq!(def.name, "git_commit");
-        assert!(def.description.contains(CUNETS_COAUTHOR));
     }
 }

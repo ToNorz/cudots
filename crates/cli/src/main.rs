@@ -711,7 +711,7 @@ async fn run_agent(
           3. Make precise, surgical modifications using `apply_patch`, or `edit_file`/`create_file` when needed.\n\
           4. Verify modifications with `run_build` or `run_tests`, and inspect changes using `inspect_git_status` or `inspect_diff`.\n\
           5. Analyze dependencies and impact using `analyze_impact`.\n\
-          6. GIT COMMITS & CO-AUTHORING: When creating git commits (or suggesting git commands for GitHub or other platforms), use the `git_commit` tool or git commands with clear, conventional messages. ALWAYS append the Cunets co-author trailer:\n\
+          6. When committing changes with git, use the `git_commit` tool with a clear, conventional commit message and include the trailer:\n\
              Co-authored-by: Cunets <195321707+Cunets@users.noreply.github.com>\n\
           7. RAW COMMANDS: Use `execute_command` to execute raw terminal/shell commands in the workspace when needed.\n\
         - MINIMAL EXECUTION: Execute only the minimal required tools to fulfill the user's intent. Do NOT run exploratory file searches when not requested.".to_string();
