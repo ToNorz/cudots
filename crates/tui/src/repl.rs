@@ -378,11 +378,33 @@ impl ReplSession {
                             }
                         }));
 
+                let cfg = conets_core::config::Config::load();
+                let limits = verification::VerificationLimits {
+                    max_repair_rounds: cfg.verification_max_repair_rounds.unwrap_or(3),
+                    command_timeout_secs: cfg.verification_timeout_secs.unwrap_or(60),
+                    total_timeout_secs: cfg.verification_total_timeout_secs.unwrap_or(180),
+                    max_output_bytes: 10000,
+                    network_enabled: cfg.verification_network_enabled.unwrap_or(false),
+                };
+                let sandbox_mode = cfg
+                    .verification_sandbox_mode
+                    .as_deref()
+                    .map(verification::SandboxMode::parse_str)
+                    .unwrap_or_default();
+                let verifier_engine = if cfg.verification_enabled.unwrap_or(true) {
+                    Some(Arc::new(tokio::sync::Mutex::new(
+                        verification::VerificationEngine::new(".", limits, sandbox_mode),
+                    )))
+                } else {
+                    None
+                };
+
                 let context = ToolContext {
                     workspace_dir: ".".to_string(),
                     storage: Some(worker_storage.clone()),
                     graph: Some(worker_graph.clone()),
                     guard: Some(worker_guard.clone()),
+                    verifier: verifier_engine,
                 };
 
                 match agent

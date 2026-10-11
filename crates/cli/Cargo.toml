@@ -18,6 +18,7 @@ tools = { path = "../tools" }
 agent = { path = "../agent" }
 safety = { path = "../safety" }
 tui = { path = "../tui" }
+verification = { path = "../verification" }
 tokio = { workspace = true }
 anyhow = { workspace = true }
 clap = { workspace = true }

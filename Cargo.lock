@@ -11,10 +11,13 @@ dependencies = [
  "conets_core",
  "observability",
  "providers",
+ "safety",
  "serde_json",
+ "tempfile",
  "tokio",
  "tools",
  "tracing",
+ "verification",
 ]
 
 [[package]]
@@ -246,6 +249,7 @@ dependencies = [
  "tools",
  "tracing-subscriber",
  "tui",
+ "verification",
 ]
 
 [[package]]
@@ -2211,10 +2215,14 @@ name = "verification"
 version = "0.1.0"
 dependencies = [
  "conets_core",
+ "libc",
  "serde",
  "serde_json",
+ "sha2",
+ "tempfile",
  "thiserror",
  "tokio",
+ "walkdir",
 ]
 
 [[package]]

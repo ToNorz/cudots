@@ -87,6 +87,8 @@ impl Agent {
         let mut progress = ProgressController::new(self.max_turns, 3);
         let mut tracker = TokenTracker::for_model(&self.model);
         let mut turn = 0;
+        let mut has_modified_files = false;
+        let mut repair_rounds: usize = 0;
 
         loop {
             if turn >= self.max_turns {
@@ -139,9 +141,60 @@ impl Agent {
 
             match response.finish_reason {
                 FinishReason::Stop => {
-                    let content = response
+                    let mut content = response
                         .content
                         .unwrap_or_else(|| "Task complete".to_string());
+
+                    if has_modified_files {
+                        if let Some(verifier_arc) = &tool_context.verifier {
+                            let mut verifier = verifier_arc.lock().await;
+                            let max_rounds = verifier.limits().max_repair_rounds;
+                            if let Some(hook) = &self.progress_hook {
+                                hook("[verification] Verifying final working tree revision...");
+                            }
+                            if let Ok(suite) = verifier.verify_all().await {
+                                if !suite.passed {
+                                    if repair_rounds < max_rounds {
+                                        repair_rounds += 1;
+                                        let feedback =
+                                            verification::VerificationEngine::format_agent_feedback(
+                                                &suite,
+                                            );
+                                        if let Some(hook) = &self.progress_hook {
+                                            hook(&format!("[verification] Final check failed (repair round {}/{})", repair_rounds, max_rounds));
+                                        }
+                                        messages.push(Message {
+                                            role: Role::User,
+                                            content: format!(
+                                                "[Automatic Verification Failed Before Completion - Repair Round {}/{}]
+{}
+Please fix these errors before declaring the task verified and complete.",
+                                                repair_rounds, max_rounds, feedback
+                                            ),
+                                            tool_calls: None,
+                                            tool_results: None,
+                                        });
+                                        continue;
+                                    } else {
+                                        let failure_note = format!(
+                                            "
+
+---
+[Verification Warning] Code verification failed and maximum repair rounds ({}) were reached.
+{}",
+                                            max_rounds,
+                                            suite
+                                                .failure_summary
+                                                .as_deref()
+                                                .unwrap_or("Verification checks did not pass.")
+                                        );
+                                        content.push_str(&failure_note);
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     return Ok((
                         AgentOutput {
                             content,
@@ -154,7 +207,7 @@ impl Agent {
                 FinishReason::ToolCalls => {
                     let mut tool_results = Vec::new();
 
-                    for call in response.tool_calls {
+                    for call in &response.tool_calls {
                         info!("Executing tool: {}", call.name);
                         if let Some(hook) = &self.progress_hook {
                             hook(&format!("[tool] {}", call.name));
@@ -205,6 +258,77 @@ impl Agent {
                         tool_calls: None,
                         tool_results: Some(tool_results),
                     });
+
+                    let batch_modified_files = response.tool_calls.iter().any(|call| {
+                        call.name == "create_file"
+                            || call.name == "edit_file"
+                            || call.name == "apply_patch"
+                            || call.name == "write_file"
+                            || call.name == "str_replace_editor"
+                    });
+
+                    if batch_modified_files {
+                        has_modified_files = true;
+                        if let Some(verifier_arc) = &tool_context.verifier {
+                            let mut verifier = verifier_arc.lock().await;
+                            let max_rounds = verifier.limits().max_repair_rounds;
+                            if let Some(hook) = &self.progress_hook {
+                                hook("[verification] Running automatic verification checks...");
+                            }
+                            if let Ok(suite) = verifier.verify_all().await {
+                                if suite.passed {
+                                    if let Some(hook) = &self.progress_hook {
+                                        hook(&format!(
+                                            "[verification] All checks passed ({}ms)",
+                                            suite.total_duration_ms
+                                        ));
+                                    }
+                                } else {
+                                    repair_rounds += 1;
+                                    let feedback =
+                                        verification::VerificationEngine::format_agent_feedback(
+                                            &suite,
+                                        );
+                                    if repair_rounds <= max_rounds {
+                                        if let Some(hook) = &self.progress_hook {
+                                            hook(&format!(
+                                                "[verification] Checks failed (repair round {}/{})",
+                                                repair_rounds, max_rounds
+                                            ));
+                                        }
+                                        messages.push(Message {
+                                            role: Role::User,
+                                            content: format!(
+                                                "[Automatic Verification Feedback - Repair Round {}/{}]
+{}
+Please review and fix the issues identified above.",
+                                                repair_rounds, max_rounds, feedback
+                                            ),
+                                            tool_calls: None,
+                                            tool_results: None,
+                                        });
+                                    } else {
+                                        if let Some(hook) = &self.progress_hook {
+                                            hook(&format!(
+                                                "[verification] Maximum repair rounds ({}) reached",
+                                                max_rounds
+                                            ));
+                                        }
+                                        messages.push(Message {
+                                            role: Role::User,
+                                            content: format!(
+                                                "[Automatic Verification Halt]
+Maximum repair rounds ({}) reached. Please halt further automated modification attempts and summarize current state and remaining errors.",
+                                                max_rounds
+                                            ),
+                                            tool_calls: None,
+                                            tool_results: None,
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
                 FinishReason::Length => {
                     warn!("Response reached length limit.");
@@ -309,6 +433,7 @@ mod tests {
             storage: None,
             graph: None,
             guard: None,
+            verifier: None,
         };
 
         let out = agent.run("hi".to_string(), &ctx).await.unwrap();
@@ -362,9 +487,207 @@ mod tests {
             storage: None,
             graph: None,
             guard: None,
+            verifier: None,
         };
 
         let out = agent.run("run echo".to_string(), &ctx).await.unwrap();
         assert_eq!(out.content, "Tool succeeded");
+    }
+
+    #[tokio::test]
+    async fn test_agent_verification_triggered_on_file_modification() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let guard = Arc::new(
+            safety::WorkspaceGuard::new(temp_dir.path(), safety::PermissionLevel::WorkspaceWrite)
+                .unwrap(),
+        );
+
+        let limits = verification::VerificationLimits {
+            max_repair_rounds: 3,
+            command_timeout_secs: 5,
+            total_timeout_secs: 15,
+            max_output_bytes: 1000,
+            network_enabled: false,
+        };
+        let verifier = Arc::new(tokio::sync::Mutex::new(
+            verification::VerificationEngine::new(
+                temp_dir.path(),
+                limits,
+                verification::SandboxMode::RestrictedSubprocess,
+            ),
+        ));
+
+        let resp1 = providers::CompletionResponse {
+            id: "1".to_string(),
+            content: None,
+            tool_calls: vec![providers::ToolCall {
+                id: "call_1".to_string(),
+                name: "create_file".to_string(),
+                arguments: json!({ "path": "test.txt", "content": "hello" }),
+                thought_signature: None,
+            }],
+            usage: UsageMetrics {
+                input_tokens: 10,
+                output_tokens: 10,
+                cached_tokens: None,
+                total_cost_estimate: None,
+            },
+            finish_reason: FinishReason::ToolCalls,
+        };
+
+        let resp2 = providers::CompletionResponse {
+            id: "2".to_string(),
+            content: Some("Task done after edit".to_string()),
+            tool_calls: vec![],
+            usage: UsageMetrics {
+                input_tokens: 15,
+                output_tokens: 5,
+                cached_tokens: None,
+                total_cost_estimate: None,
+            },
+            finish_reason: FinishReason::Stop,
+        };
+
+        let provider = Arc::new(MockProvider {
+            responses: std::sync::Mutex::new(vec![resp1, resp2]),
+        });
+
+        let agent = Agent::new(
+            provider,
+            vec![Arc::new(tools::CreateFileTool)],
+            "test-model".to_string(),
+        );
+
+        let ctx = ToolContext {
+            workspace_dir: temp_dir.path().to_string_lossy().to_string(),
+            storage: None,
+            graph: None,
+            guard: Some(guard),
+            verifier: Some(verifier.clone()),
+        };
+
+        let out = agent.run("write file".to_string(), &ctx).await.unwrap();
+        assert!(out.content.contains("Task done after edit"));
+    }
+
+    #[tokio::test]
+    async fn test_agent_bounded_repair_rounds_limit() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let guard = Arc::new(
+            safety::WorkspaceGuard::new(temp_dir.path(), safety::PermissionLevel::WorkspaceWrite)
+                .unwrap(),
+        );
+
+        // Limits with max_repair_rounds = 1
+        let limits = verification::VerificationLimits {
+            max_repair_rounds: 1,
+            command_timeout_secs: 5,
+            total_timeout_secs: 15,
+            max_output_bytes: 1000,
+            network_enabled: false,
+        };
+        let verifier = Arc::new(tokio::sync::Mutex::new(
+            verification::VerificationEngine::new(
+                temp_dir.path(),
+                limits,
+                verification::SandboxMode::RestrictedSubprocess,
+            ),
+        ));
+
+        // Create a failing check in profile by setting up broken cargo project
+        std::fs::write(
+            temp_dir.path().join("Cargo.toml"),
+            r#"[package]
+name = "broken"
+version = "0.1.0"
+edition = "2021"
+"#,
+        )
+        .unwrap();
+        std::fs::create_dir_all(temp_dir.path().join("src")).unwrap();
+        std::fs::write(
+            temp_dir.path().join("src/lib.rs"),
+            "this is invalid syntax and won't compile!",
+        )
+        .unwrap();
+
+        // Turn 1: create file
+        let resp1 = providers::CompletionResponse {
+            id: "1".to_string(),
+            content: None,
+            tool_calls: vec![providers::ToolCall {
+                id: "call_1".to_string(),
+                name: "create_file".to_string(),
+                arguments: json!({ "path": "foo.txt", "content": "123" }),
+                thought_signature: None,
+            }],
+            usage: UsageMetrics {
+                input_tokens: 10,
+                output_tokens: 10,
+                cached_tokens: None,
+                total_cost_estimate: None,
+            },
+            finish_reason: FinishReason::ToolCalls,
+        };
+
+        // Turn 2: attempt another file edit (round 2 -> exceeds max_repair_rounds = 1)
+        let resp2 = providers::CompletionResponse {
+            id: "2".to_string(),
+            content: None,
+            tool_calls: vec![providers::ToolCall {
+                id: "call_2".to_string(),
+                name: "create_file".to_string(),
+                arguments: json!({ "path": "bar.txt", "content": "456" }),
+                thought_signature: None,
+            }],
+            usage: UsageMetrics {
+                input_tokens: 20,
+                output_tokens: 10,
+                cached_tokens: None,
+                total_cost_estimate: None,
+            },
+            finish_reason: FinishReason::ToolCalls,
+        };
+
+        // Turn 3: stops
+        let resp3 = providers::CompletionResponse {
+            id: "3".to_string(),
+            content: Some("Stopped after repair limit".to_string()),
+            tool_calls: vec![],
+            usage: UsageMetrics {
+                input_tokens: 30,
+                output_tokens: 5,
+                cached_tokens: None,
+                total_cost_estimate: None,
+            },
+            finish_reason: FinishReason::Stop,
+        };
+
+        let provider = Arc::new(MockProvider {
+            responses: std::sync::Mutex::new(vec![resp1, resp2, resp3]),
+        });
+
+        let agent = Agent::new(
+            provider,
+            vec![Arc::new(tools::CreateFileTool)],
+            "test-model".to_string(),
+        );
+
+        let ctx = ToolContext {
+            workspace_dir: temp_dir.path().to_string_lossy().to_string(),
+            storage: None,
+            graph: None,
+            guard: Some(guard),
+            verifier: Some(verifier.clone()),
+        };
+
+        let (out, messages) = agent.run_conversation(vec![], &ctx).await.unwrap();
+        // Check that automatic verification feedback or halt was injected in conversation
+        let has_halt_or_feedback = messages.iter().any(|m| {
+            m.content.contains("Automatic Verification Feedback")
+                || m.content.contains("Automatic Verification Halt")
+        });
+        assert!(has_halt_or_feedback);
+        assert!(out.content.contains("Stopped after repair limit"));
     }
 }

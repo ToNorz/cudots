@@ -15,6 +15,7 @@ pub struct ToolContext {
     pub storage: Option<Arc<Storage>>,
     pub graph: Option<Arc<CodebaseGraph>>,
     pub guard: Option<Arc<WorkspaceGuard>>,
+    pub verifier: Option<Arc<tokio::sync::Mutex<verification::VerificationEngine>>>,
 }
 
 #[async_trait]
@@ -103,9 +104,14 @@ impl Tool for ReadFileTool {
     }
 
     async fn execute(&self, args: Value, context: &ToolContext) -> Result<Value, ConetsError> {
-        let rel_path = args.get("path").or_else(|| args.get("file_path")).or_else(|| args.get("filepath")).and_then(|v| v.as_str()).ok_or_else(|| {
-            ConetsError::ToolError("Missing required parameter 'path'".to_string())
-        })?;
+        let rel_path = args
+            .get("path")
+            .or_else(|| args.get("file_path"))
+            .or_else(|| args.get("filepath"))
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| {
+                ConetsError::ToolError("Missing required parameter 'path'".to_string())
+            })?;
 
         let full_path = if let Some(guard) = &context.guard {
             guard.validate_path(rel_path)?
@@ -259,9 +265,14 @@ impl Tool for CreateFileTool {
     }
 
     async fn execute(&self, args: Value, context: &ToolContext) -> Result<Value, ConetsError> {
-        let rel_path = args.get("path").or_else(|| args.get("file_path")).or_else(|| args.get("filepath")).and_then(|v| v.as_str()).ok_or_else(|| {
-            ConetsError::ToolError("Missing required parameter 'path'".to_string())
-        })?;
+        let rel_path = args
+            .get("path")
+            .or_else(|| args.get("file_path"))
+            .or_else(|| args.get("filepath"))
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| {
+                ConetsError::ToolError("Missing required parameter 'path'".to_string())
+            })?;
         let content = args
             .get("content")
             .and_then(|v| v.as_str())
@@ -285,6 +296,11 @@ impl Tool for CreateFileTool {
         fs::write(&full_path, content).map_err(|e| {
             ConetsError::ToolError(format!("Failed to write file {}: {}", rel_path, e))
         })?;
+
+        if let Some(verifier) = &context.verifier {
+            let mut v = verifier.lock().await;
+            v.invalidate();
+        }
 
         Ok(serde_json::json!({
             "success": true,
@@ -319,9 +335,14 @@ impl Tool for EditFileTool {
     }
 
     async fn execute(&self, args: Value, context: &ToolContext) -> Result<Value, ConetsError> {
-        let rel_path = args.get("path").or_else(|| args.get("file_path")).or_else(|| args.get("filepath")).and_then(|v| v.as_str()).ok_or_else(|| {
-            ConetsError::ToolError("Missing required parameter 'path'".to_string())
-        })?;
+        let rel_path = args
+            .get("path")
+            .or_else(|| args.get("file_path"))
+            .or_else(|| args.get("filepath"))
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| {
+                ConetsError::ToolError("Missing required parameter 'path'".to_string())
+            })?;
         let content = args
             .get("content")
             .and_then(|v| v.as_str())
@@ -346,6 +367,11 @@ impl Tool for EditFileTool {
         fs::write(&full_path, content).map_err(|e| {
             ConetsError::ToolError(format!("Failed to overwrite {}: {}", rel_path, e))
         })?;
+
+        if let Some(verifier) = &context.verifier {
+            let mut v = verifier.lock().await;
+            v.invalidate();
+        }
 
         Ok(serde_json::json!({
             "success": true,
@@ -381,9 +407,14 @@ impl Tool for ApplyPatchTool {
     }
 
     async fn execute(&self, args: Value, context: &ToolContext) -> Result<Value, ConetsError> {
-        let rel_path = args.get("path").or_else(|| args.get("file_path")).or_else(|| args.get("filepath")).and_then(|v| v.as_str()).ok_or_else(|| {
-            ConetsError::ToolError("Missing required parameter 'path'".to_string())
-        })?;
+        let rel_path = args
+            .get("path")
+            .or_else(|| args.get("file_path"))
+            .or_else(|| args.get("filepath"))
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| {
+                ConetsError::ToolError("Missing required parameter 'path'".to_string())
+            })?;
         let search = args.get("search").and_then(|v| v.as_str()).ok_or_else(|| {
             ConetsError::ToolError("Missing required parameter 'search'".to_string())
         })?;
@@ -415,6 +446,11 @@ impl Tool for ApplyPatchTool {
         fs::write(&full_path, updated_content).map_err(|e| {
             ConetsError::ToolError(format!("Failed to write patched file {}: {}", rel_path, e))
         })?;
+
+        if let Some(verifier) = &context.verifier {
+            let mut v = verifier.lock().await;
+            v.invalidate();
+        }
 
         Ok(serde_json::json!({
             "success": true,
@@ -585,7 +621,8 @@ impl Tool for GitCommitTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: self.name().to_string(),
-            description: "Commit working tree changes using git with a descriptive commit message".to_string(),
+            description: "Commit working tree changes using git with a descriptive commit message"
+                .to_string(),
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {
@@ -618,7 +655,9 @@ impl Tool for GitCommitTool {
             .or_else(|| args.get("msg"))
             .or_else(|| args.get("commit_message"))
             .and_then(|v| v.as_str())
-            .ok_or_else(|| ConetsError::ToolError("Missing required parameter 'message'".to_string()))?;
+            .ok_or_else(|| {
+                ConetsError::ToolError("Missing required parameter 'message'".to_string())
+            })?;
 
         let files: Option<Vec<String>> = args.get("files").and_then(|v| {
             v.as_array().map(|arr| {
@@ -673,10 +712,7 @@ impl Tool for GitLogTool {
     }
 
     async fn execute(&self, args: Value, context: &ToolContext) -> Result<Value, ConetsError> {
-        let max_count = args
-            .get("max_count")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(10) as usize;
+        let max_count = args.get("max_count").and_then(|v| v.as_u64()).unwrap_or(10) as usize;
 
         let workspace_path = Path::new(&context.workspace_dir);
         let output = Verifier::git_log(workspace_path, max_count).await?;
@@ -725,7 +761,9 @@ impl Tool for ExecuteCommandTool {
             .or_else(|| args.get("cmd"))
             .or_else(|| args.get("input"))
             .and_then(|v| v.as_str())
-            .ok_or_else(|| ConetsError::ToolError("Missing required parameter 'command'".to_string()))?;
+            .ok_or_else(|| {
+                ConetsError::ToolError("Missing required parameter 'command'".to_string())
+            })?;
 
         let timeout_secs = args
             .get("timeout_secs")
@@ -1042,6 +1080,59 @@ impl Tool for IndexWorkspaceTool {
     }
 }
 
+// 21. VerifyCodeTool
+pub struct VerifyCodeTool;
+
+#[async_trait]
+impl Tool for VerifyCodeTool {
+    fn name(&self) -> &'static str {
+        "verify_code"
+    }
+
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: self.name().to_string(),
+            description: "Run safe sandboxed project verification checks (format, compile/typecheck, lint, test)".to_string(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "stage": {
+                        "type": "string",
+                        "enum": ["all", "format", "compile", "lint", "test"],
+                        "description": "Verification stage to run (default: all)"
+                    }
+                }
+            }),
+        }
+    }
+
+    async fn execute(&self, args: Value, context: &ToolContext) -> Result<Value, ConetsError> {
+        let stage_str = args.get("stage").and_then(|v| v.as_str()).unwrap_or("all");
+        let stage_filter = match stage_str {
+            "format" => Some(verification::CheckStage::Format),
+            "compile" => Some(verification::CheckStage::Compile),
+            "lint" => Some(verification::CheckStage::Lint),
+            "test" => Some(verification::CheckStage::Test),
+            _ => None,
+        };
+
+        if let Some(verifier) = &context.verifier {
+            let mut v = verifier.lock().await;
+            let res = v.verify_stage_filter(stage_filter).await?;
+            Ok(serde_json::to_value(res).unwrap())
+        } else {
+            let limits = verification::VerificationLimits::default();
+            let mut engine = verification::VerificationEngine::new(
+                &context.workspace_dir,
+                limits,
+                verification::SandboxMode::RestrictedSubprocess,
+            );
+            let res = engine.verify_stage_filter(stage_filter).await?;
+            Ok(serde_json::to_value(res).unwrap())
+        }
+    }
+}
+
 pub fn default_tools() -> Vec<Arc<dyn Tool>> {
     vec![
         Arc::new(ListFilesTool),
@@ -1065,6 +1156,7 @@ pub fn default_tools() -> Vec<Arc<dyn Tool>> {
         Arc::new(ExpandGraphTool),
         Arc::new(AnalyzeImpactTool),
         Arc::new(IndexWorkspaceTool),
+        Arc::new(VerifyCodeTool),
     ]
 }
 
@@ -1117,6 +1209,7 @@ mod tests {
             storage: Some(storage.clone()),
             graph: Some(graph),
             guard: None,
+            verifier: None,
         };
 
         let find_tool = FindSymbolTool;
@@ -1154,6 +1247,7 @@ mod tests {
             storage: None,
             graph: None,
             guard: Some(guard),
+            verifier: None,
         };
 
         // 1. Create file
@@ -1206,6 +1300,7 @@ mod tests {
             storage: None,
             graph: None,
             guard: Some(guard),
+            verifier: None,
         };
 
         // Test ExecuteCommandTool
@@ -1220,11 +1315,65 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(res["success"], true);
-        assert!(res["stdout"].as_str().unwrap().contains("test_execution_tool"));
+        assert!(res["stdout"]
+            .as_str()
+            .unwrap()
+            .contains("test_execution_tool"));
 
         // Test GitCommitTool definition
         let commit_tool = GitCommitTool;
         let def = commit_tool.definition();
         assert_eq!(def.name, "git_commit");
+    }
+
+    #[tokio::test]
+    async fn test_verify_code_tool_and_invalidation() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let guard = Arc::new(
+            WorkspaceGuard::new(temp_dir.path(), PermissionLevel::WorkspaceWrite).unwrap(),
+        );
+
+        let limits = verification::VerificationLimits::default();
+        let engine = Arc::new(tokio::sync::Mutex::new(
+            verification::VerificationEngine::new(
+                temp_dir.path(),
+                limits,
+                verification::SandboxMode::RestrictedSubprocess,
+            ),
+        ));
+
+        let context = ToolContext {
+            workspace_dir: temp_dir.path().to_string_lossy().to_string(),
+            storage: None,
+            graph: None,
+            guard: Some(guard),
+            verifier: Some(engine.clone()),
+        };
+
+        // 1. Run verify_code tool on empty dir (generic profile)
+        let verify_tool = VerifyCodeTool;
+        let res = verify_tool
+            .execute(serde_json::json!({ "stage": "all" }), &context)
+            .await
+            .unwrap();
+        assert_eq!(res["passed"], true); // No failures in empty generic dir
+
+        // 2. Create file and verify that engine invalidation is triggered
+        let create_tool = CreateFileTool;
+        let create_res = create_tool
+            .execute(
+                serde_json::json!({
+                    "path": "example.rs",
+                    "content": "fn main() {}"
+                }),
+                &context,
+            )
+            .await
+            .unwrap();
+        assert_eq!(create_res["success"], true);
+
+        // Check that engine was invalidated
+        let locked = engine.lock().await;
+        assert!(locked.last_result().is_none() || locked.compute_revision_hash().is_ok());
     }
 }

@@ -1,3 +1,15 @@
+pub mod engine;
+pub mod profile;
+pub mod sandbox;
+pub mod types;
+
+pub use engine::VerificationEngine;
+pub use profile::ProjectProfile;
+pub use sandbox::SandboxRunner;
+pub use types::{
+    CheckResult, CheckStage, CheckStatus, SandboxMode, VerificationLimits, VerificationSuiteResult,
+};
+
 use conets_core::errors::ConetsError;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -124,7 +136,6 @@ impl Verifier {
         files: Option<&[String]>,
         auto_stage: bool,
     ) -> Result<CommandOutput, ConetsError> {
-        // Stage specified files or all modified files
         if let Some(files) = files {
             if !files.is_empty() {
                 let mut add_args: Vec<&str> = vec!["add", "--"];
@@ -217,5 +228,179 @@ mod tests {
         let cwd = std::env::current_dir().unwrap();
         let res = Verifier::git_status(&cwd).await.unwrap();
         assert!(res.success);
+    }
+
+    #[test]
+    fn test_environment_sanitization_filters_secrets() {
+        assert!(SandboxRunner::is_sensitive_env_key("GEMINI_API_KEY"));
+        assert!(SandboxRunner::is_sensitive_env_key("OPENROUTER_API_KEY"));
+        assert!(SandboxRunner::is_sensitive_env_key("SSH_AUTH_SOCK"));
+        assert!(SandboxRunner::is_sensitive_env_key("GITHUB_TOKEN"));
+        assert!(SandboxRunner::is_sensitive_env_key("MY_SECRET_PASSWORD"));
+        assert!(!SandboxRunner::is_sensitive_env_key("PATH"));
+        assert!(!SandboxRunner::is_sensitive_env_key("USER"));
+        assert!(!SandboxRunner::is_sensitive_env_key("HOME"));
+
+        let envs = SandboxRunner::sanitize_environment(false);
+        for (k, _) in &envs {
+            assert!(!SandboxRunner::is_sensitive_env_key(k));
+        }
+        // Network disabled should contain CARGO_NET_OFFLINE
+        assert!(envs
+            .iter()
+            .any(|(k, v)| k == "CARGO_NET_OFFLINE" && v == "true"));
+    }
+
+    #[test]
+    fn test_output_truncation() {
+        let long_str = "a".repeat(200);
+        let truncated = SandboxRunner::truncate_output(&long_str, 50);
+        assert!(truncated.contains("Truncated 150 bytes"));
+        assert!(truncated.len() < long_str.len());
+    }
+
+    #[tokio::test]
+    async fn test_sandbox_subprocess_execution() {
+        let cwd = std::env::current_dir().unwrap();
+        let limits = VerificationLimits::default();
+        let res = SandboxRunner::execute(
+            &cwd,
+            "echo",
+            &["verification_sandbox_ok"],
+            &SandboxMode::RestrictedSubprocess,
+            &limits,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(res.status, CheckStatus::Passed);
+        assert_eq!(res.exit_code, Some(0));
+        assert!(res.stdout.contains("verification_sandbox_ok"));
+    }
+
+    #[tokio::test]
+    async fn test_sandbox_subprocess_timeout() {
+        let cwd = std::env::current_dir().unwrap();
+        let limits = VerificationLimits {
+            command_timeout_secs: 1,
+            ..Default::default()
+        };
+        let res = SandboxRunner::execute(
+            &cwd,
+            "sleep",
+            &["3"],
+            &SandboxMode::RestrictedSubprocess,
+            &limits,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(res.status, CheckStatus::TimedOut);
+    }
+
+    #[test]
+    fn test_revision_hash_and_invalidation() {
+        let temp = tempfile::tempdir().unwrap();
+        let limits = VerificationLimits::default();
+        let mut engine =
+            VerificationEngine::new(temp.path(), limits, SandboxMode::RestrictedSubprocess);
+
+        let hash1 = engine.compute_revision_hash().unwrap();
+
+        // Create a file in tempdir
+        std::fs::write(temp.path().join("test.txt"), "hello world").unwrap();
+        let hash2 = engine.compute_revision_hash().unwrap();
+        assert_ne!(hash1, hash2);
+
+        // Invalidation resets cached revision
+        engine.invalidate();
+        assert!(engine.last_result().is_none());
+    }
+
+    #[test]
+    fn test_extract_actionable_error() {
+        let stderr = "error[E0425]: cannot find value `foo` in this scope\n --> src/main.rs:5:10\nSome other message";
+        let summary = VerificationEngine::extract_actionable_error(stderr, "");
+        assert!(summary.contains("error[E0425]"));
+        assert!(summary.contains("src/main.rs:5:10"));
+    }
+
+    #[test]
+    fn test_format_agent_feedback() {
+        let suite = VerificationSuiteResult {
+            passed: false,
+            stages_run: vec![CheckStage::Compile, CheckStage::Test],
+            results: vec![
+                CheckResult {
+                    stage: CheckStage::Compile,
+                    name: "cargo check".to_string(),
+                    command: "cargo check".to_string(),
+                    status: CheckStatus::Failed,
+                    exit_code: Some(101),
+                    stdout: "".to_string(),
+                    stderr: "error[E0425]: cannot find value `x`".to_string(),
+                    duration_ms: 120,
+                    error_summary: Some("error[E0425]: cannot find value `x`".to_string()),
+                },
+                CheckResult {
+                    stage: CheckStage::Test,
+                    name: "cargo test".to_string(),
+                    command: "cargo test".to_string(),
+                    status: CheckStatus::Skipped,
+                    exit_code: None,
+                    stdout: "".to_string(),
+                    stderr: "Skipped".to_string(),
+                    duration_ms: 0,
+                    error_summary: None,
+                },
+            ],
+            total_duration_ms: 150,
+            revision_hash: "abcdef1234567890".to_string(),
+            failure_summary: Some("- cargo check (FAILED): error[E0425]".to_string()),
+        };
+
+        let feedback = VerificationEngine::format_agent_feedback(&suite);
+        assert!(feedback.contains("[Verification Failed]"));
+        assert!(feedback.contains("Compile (cargo check): FAILED"));
+        assert!(feedback.contains("error[E0425]"));
+        assert!(feedback.contains("Test (cargo test): SKIPPED"));
+    }
+
+    #[test]
+    fn test_project_profile_detection() {
+        let temp = tempfile::tempdir().unwrap();
+        // Empty dir => generic
+        let profile = ProjectProfile::detect(temp.path());
+        assert_eq!(profile.project_type, "generic");
+
+        // Cargo.toml => rust
+        std::fs::write(
+            temp.path().join("Cargo.toml"),
+            "[package]\nname=\"foo\"\nversion=\"0.1.0\"\n",
+        )
+        .unwrap();
+        let rust_profile = ProjectProfile::detect(temp.path());
+        assert_eq!(rust_profile.project_type, "rust");
+        assert!(!rust_profile.checks.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_concurrent_run_rejection() {
+        let temp = tempfile::tempdir().unwrap();
+        let limits = VerificationLimits::default();
+        let engine = std::sync::Arc::new(tokio::sync::Mutex::new(VerificationEngine::new(
+            temp.path(),
+            limits,
+            SandboxMode::RestrictedSubprocess,
+        )));
+
+        // Directly verify is_running flag logic
+        let mut e = engine.lock().await;
+        e.is_running
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let res = e.verify_stage_filter(None).await;
+        assert!(res.is_err());
+        let err_msg = res.unwrap_err().to_string();
+        assert!(err_msg.contains("already in progress"));
     }
 }

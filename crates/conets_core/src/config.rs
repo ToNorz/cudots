@@ -10,6 +10,18 @@ pub struct Config {
     pub mistral_api_key: Option<String>,
     pub default_provider: Option<String>,
     pub default_model: Option<String>,
+    #[serde(default)]
+    pub verification_enabled: Option<bool>,
+    #[serde(default)]
+    pub verification_max_repair_rounds: Option<usize>,
+    #[serde(default)]
+    pub verification_timeout_secs: Option<u64>,
+    #[serde(default)]
+    pub verification_total_timeout_secs: Option<u64>,
+    #[serde(default)]
+    pub verification_sandbox_mode: Option<String>,
+    #[serde(default)]
+    pub verification_network_enabled: Option<bool>,
 }
 
 impl Config {
@@ -19,7 +31,10 @@ impl Config {
         }
 
         if let Ok(home) = std::env::var("HOME") {
-            PathBuf::from(home).join(".config").join("conets").join("config.json")
+            PathBuf::from(home)
+                .join(".config")
+                .join("conets")
+                .join("config.json")
         } else {
             PathBuf::from(".conets").join("config.json")
         }
@@ -54,6 +69,26 @@ impl Config {
                 cfg.default_model = Some(model);
             }
         }
+        if let Ok(val) = std::env::var("CONETS_VERIFICATION_ENABLED") {
+            if let Ok(b) = val.parse::<bool>() {
+                cfg.verification_enabled = Some(b);
+            }
+        }
+        if let Ok(val) = std::env::var("CONETS_VERIFICATION_MAX_REPAIR_ROUNDS") {
+            if let Ok(n) = val.parse::<usize>() {
+                cfg.verification_max_repair_rounds = Some(n);
+            }
+        }
+        if let Ok(val) = std::env::var("CONETS_VERIFICATION_SANDBOX_MODE") {
+            if !val.trim().is_empty() {
+                cfg.verification_sandbox_mode = Some(val.trim().to_lowercase());
+            }
+        }
+        if let Ok(val) = std::env::var("CONETS_VERIFICATION_NETWORK_ENABLED") {
+            if let Ok(b) = val.parse::<bool>() {
+                cfg.verification_network_enabled = Some(b);
+            }
+        }
 
         cfg
     }
@@ -63,11 +98,17 @@ impl Config {
             return Ok(Self::default());
         }
 
-        let content = fs::read_to_string(path)
-            .map_err(|e| ConetsError::ConfigError(format!("Failed to read config file {}: {}", path.display(), e)))?;
+        let content = fs::read_to_string(path).map_err(|e| {
+            ConetsError::ConfigError(format!(
+                "Failed to read config file {}: {}",
+                path.display(),
+                e
+            ))
+        })?;
 
-        let cfg: Config = serde_json::from_str(&content)
-            .map_err(|e| ConetsError::ConfigError(format!("Invalid config JSON in {}: {}", path.display(), e)))?;
+        let cfg: Config = serde_json::from_str(&content).map_err(|e| {
+            ConetsError::ConfigError(format!("Invalid config JSON in {}: {}", path.display(), e))
+        })?;
 
         Ok(cfg)
     }
@@ -135,12 +176,16 @@ mod tests {
         let mut config = Config::default();
         config.gemini_api_key = Some("test_gemini_key".to_string());
         config.default_provider = Some("gemini".to_string());
+        config.verification_enabled = Some(true);
+        config.verification_max_repair_rounds = Some(3);
 
         config.save_to(&config_path).unwrap();
 
         let loaded = Config::load_from_file(&config_path).unwrap();
         assert_eq!(loaded.gemini_api_key.as_deref(), Some("test_gemini_key"));
         assert_eq!(loaded.default_provider.as_deref(), Some("gemini"));
+        assert_eq!(loaded.verification_enabled, Some(true));
+        assert_eq!(loaded.verification_max_repair_rounds, Some(3));
     }
 
     #[test]
@@ -150,7 +195,9 @@ mod tests {
         std::env::set_var("CONETS_CONFIG_PATH", &config_path);
 
         let mut config = Config::default();
-        config.set_key("openrouter", "sk-or-v1-123".to_string()).unwrap();
+        config
+            .set_key("openrouter", "sk-or-v1-123".to_string())
+            .unwrap();
 
         let loaded = Config::load_from_file(&config_path).unwrap();
         assert_eq!(loaded.openrouter_api_key.as_deref(), Some("sk-or-v1-123"));

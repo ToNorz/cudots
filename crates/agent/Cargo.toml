@@ -8,8 +8,13 @@ conets_core = { path = "../conets_core" }
 providers = { path = "../providers" }
 tools = { path = "../tools" }
 observability = { path = "../observability" }
+verification = { path = "../verification" }
 tokio = { workspace = true }
 tracing = { workspace = true }
 anyhow = { workspace = true }
 serde_json = { workspace = true }
 async-trait.workspace = true
+
+[dev-dependencies]
+safety = { path = "../safety" }
+tempfile = "3.27.0"
