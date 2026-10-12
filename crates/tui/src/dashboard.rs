@@ -257,7 +257,7 @@ fn ui(f: &mut Frame, app: &mut App) {
                         format!(
                             "{} ({}) at {}:{:?}",
                             c.name,
-                            c.kind.to_string(),
+                            c.kind,
                             c.path,
                             c.start_line
                         ),
@@ -288,7 +288,7 @@ fn ui(f: &mut Frame, app: &mut App) {
                         format!(
                             "{} ({}) at {}:{:?}",
                             c.name,
-                            c.kind.to_string(),
+                            c.kind,
                             c.path,
                             c.start_line
                         ),
@@ -316,7 +316,7 @@ fn ui(f: &mut Frame, app: &mut App) {
                 lines.push(Line::from(vec![
                     Span::styled("  * ", Style::default().fg(Theme::WARNING)),
                     Span::styled(
-                        format!("{} ({})", imp.name, imp.kind.to_string()),
+                        format!("{} ({})", imp.name, imp.kind),
                         Style::default().fg(Theme::TEXT_MAIN),
                     ),
                 ]));

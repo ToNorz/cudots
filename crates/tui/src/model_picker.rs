@@ -54,7 +54,7 @@ pub fn get_available_models(config: &Config) -> Vec<ModelOption> {
         // OpenRouter Models
         ModelOption {
             provider: "openrouter".to_string(),
-            model_id: "anthropic/claude-3.5-sonnet".to_string(),
+            model_id: "anthropic/claude-sonnet-5.5".to_string(),
             description: "Primary coding model (Top reasoning)".to_string(),
             is_configured: openrouter_ok,
         },
@@ -395,10 +395,10 @@ mod tests {
 
     #[test]
     fn test_model_options_filter_configured() {
-        let mut config = Config::default();
-        config.gemini_api_key = Some("test_key".to_string());
-        config.openrouter_api_key = None;
-        config.mistral_api_key = None;
+        let mut config = Config {
+            gemini_api_key: Some("test_key".to_string()),
+            ..Default::default()
+        };
 
         let configured = get_configured_models(&config);
         assert!(!configured.is_empty());

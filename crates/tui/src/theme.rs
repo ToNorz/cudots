@@ -155,8 +155,9 @@ Available commands:
   /graph          Show codebase graph metrics
   /dashboard      Open full-screen graph explorer
   /index          Re-index workspace
-  /model <m>      Switch active AI model
+  /model <m>      Switch active AI model (/model <name> or open dropdown)
   /provider <p>   Switch provider (gemini, openrouter, mistral)
+  /agent          View or configure active agent provider and model
   /stats          Show session tokens and estimated cost
   /cost           Detailed token and cost metrics
   /pause          Pause agent (queue incoming prompts)

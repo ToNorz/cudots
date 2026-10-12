@@ -23,24 +23,24 @@ pub enum NodeKind {
     Other(String),
 }
 
-impl ToString for NodeKind {
-    fn to_string(&self) -> String {
+impl std::fmt::Display for NodeKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Repository => "Repository".to_string(),
-            Self::Directory => "Directory".to_string(),
-            Self::File => "File".to_string(),
-            Self::Module => "Module".to_string(),
-            Self::Function => "Function".to_string(),
-            Self::Method => "Method".to_string(),
-            Self::Class => "Class".to_string(),
-            Self::Struct => "Struct".to_string(),
-            Self::Interface => "Interface".to_string(),
-            Self::Type => "Type".to_string(),
-            Self::Route => "Route".to_string(),
-            Self::Test => "Test".to_string(),
-            Self::Config => "Config".to_string(),
-            Self::Dependency => "Dependency".to_string(),
-            Self::Other(s) => s.clone(),
+            Self::Repository => write!(f, "Repository"),
+            Self::Directory => write!(f, "Directory"),
+            Self::File => write!(f, "File"),
+            Self::Module => write!(f, "Module"),
+            Self::Function => write!(f, "Function"),
+            Self::Method => write!(f, "Method"),
+            Self::Class => write!(f, "Class"),
+            Self::Struct => write!(f, "Struct"),
+            Self::Interface => write!(f, "Interface"),
+            Self::Type => write!(f, "Type"),
+            Self::Route => write!(f, "Route"),
+            Self::Test => write!(f, "Test"),
+            Self::Config => write!(f, "Config"),
+            Self::Dependency => write!(f, "Dependency"),
+            Self::Other(s) => write!(f, "{}", s),
         }
     }
 }
@@ -83,21 +83,21 @@ pub enum EdgeKind {
     Other(String),
 }
 
-impl ToString for EdgeKind {
-    fn to_string(&self) -> String {
+impl std::fmt::Display for EdgeKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Contains => "Contains".to_string(),
-            Self::Imports => "Imports".to_string(),
-            Self::Exports => "Exports".to_string(),
-            Self::Calls => "Calls".to_string(),
-            Self::References => "References".to_string(),
-            Self::Implements => "Implements".to_string(),
-            Self::Extends => "Extends".to_string(),
-            Self::RoutesTo => "RoutesTo".to_string(),
-            Self::Tests => "Tests".to_string(),
-            Self::DependsOn => "DependsOn".to_string(),
-            Self::PotentiallyAffects => "PotentiallyAffects".to_string(),
-            Self::Other(s) => s.clone(),
+            Self::Contains => write!(f, "Contains"),
+            Self::Imports => write!(f, "Imports"),
+            Self::Exports => write!(f, "Exports"),
+            Self::Calls => write!(f, "Calls"),
+            Self::References => write!(f, "References"),
+            Self::Implements => write!(f, "Implements"),
+            Self::Extends => write!(f, "Extends"),
+            Self::RoutesTo => write!(f, "RoutesTo"),
+            Self::Tests => write!(f, "Tests"),
+            Self::DependsOn => write!(f, "DependsOn"),
+            Self::PotentiallyAffects => write!(f, "PotentiallyAffects"),
+            Self::Other(s) => write!(f, "{}", s),
         }
     }
 }
@@ -437,7 +437,7 @@ impl CodebaseGraph {
             let label = format!(
                 "{}\\n({})",
                 n.name.replace('\"', "\\\""),
-                n.kind.to_string()
+                n.kind
             );
             dot.push_str(&format!(
                 "  \"{}\" [label=\"{}\"];\n",
@@ -450,7 +450,7 @@ impl CodebaseGraph {
                 "  \"{}\" -> \"{}\" [label=\"{}\"];\n",
                 e.source_id.replace('\"', "\\\""),
                 e.target_id.replace('\"', "\\\""),
-                e.kind.to_string()
+                e.kind
             ));
         }
         dot.push_str("}\n");

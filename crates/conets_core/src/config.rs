@@ -173,11 +173,13 @@ mod tests {
         let temp_dir = tempfile::tempdir().unwrap();
         let config_path = temp_dir.path().join("config.json");
 
-        let mut config = Config::default();
-        config.gemini_api_key = Some("test_gemini_key".to_string());
-        config.default_provider = Some("gemini".to_string());
-        config.verification_enabled = Some(true);
-        config.verification_max_repair_rounds = Some(3);
+        let config = Config {
+            gemini_api_key: Some("test_gemini_key".to_string()),
+            default_provider: Some("gemini".to_string()),
+            verification_enabled: Some(true),
+            verification_max_repair_rounds: Some(3),
+            ..Default::default()
+        };
 
         config.save_to(&config_path).unwrap();
 

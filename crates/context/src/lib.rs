@@ -11,7 +11,7 @@ pub fn estimate_tokens(text: &str) -> usize {
         return 0;
     }
     // Standard rule of thumb: ~4 characters per token
-    (text.len() + 3) / 4
+    text.len().div_ceil(4)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -251,7 +251,7 @@ impl ContextPipeline {
                             reason: format!(
                                 "Symbol definition for '{}' ({})",
                                 node.name,
-                                node.kind.to_string()
+                                node.kind
                             ),
                         });
                     }

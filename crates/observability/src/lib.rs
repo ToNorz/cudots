@@ -1,3 +1,6 @@
+pub mod dev_log;
+
+pub use dev_log::DevLogger;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -126,5 +129,28 @@ mod tests {
         let report = tracker.format_report();
         assert!(report.contains("Session Observability Summary"));
         assert!(report.contains("Total turns:       2"));
+    }
+
+    #[test]
+    fn test_dev_logger_formatting() {
+        let read_args = serde_json::json!({
+            "path": "src/main.rs",
+            "start_line": 10,
+            "end_line": 25
+        });
+        let summary = DevLogger::format_tool_args_summary("read_file", &read_args);
+        assert_eq!(summary, "path: \"src/main.rs\", lines: 10-25");
+
+        let cmd_args = serde_json::json!({
+            "command": "cargo test"
+        });
+        let cmd_summary = DevLogger::format_tool_args_summary("execute_command", &cmd_args);
+        assert_eq!(cmd_summary, "cmd: \"cargo test\"");
+
+        let res = serde_json::json!({
+            "bytes_written": 512
+        });
+        let res_summary = DevLogger::format_tool_result_summary(&res);
+        assert_eq!(res_summary, "512 byte(s) written");
     }
 }

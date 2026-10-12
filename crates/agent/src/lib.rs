@@ -1,7 +1,7 @@
 pub mod progress;
 
 use conets_core::errors::ConetsError;
-use observability::{TokenTracker, UsageSummary};
+use observability::{DevLogger, TokenTracker, UsageSummary};
 use progress::ProgressController;
 use providers::{CompletionRequest, FinishReason, Message, Provider, Role, ToolResult};
 use std::sync::Arc;
@@ -208,11 +208,17 @@ Please fix these errors before declaring the task verified and complete.",
                     let mut tool_results = Vec::new();
 
                     for call in &response.tool_calls {
-                        info!("Executing tool: {}", call.name);
+                        let arg_summary =
+                            DevLogger::log_tool_start(turn, &call.name, &call.arguments);
                         if let Some(hook) = &self.progress_hook {
-                            hook(&format!("[tool] {}", call.name));
+                            if arg_summary.is_empty() {
+                                hook(&format!("[tool] {}", call.name));
+                            } else {
+                                hook(&format!("[tool] {}({})", call.name, arg_summary));
+                            }
                         }
 
+                        let tool_start = std::time::Instant::now();
                         let mut result_value = if let Some(tool) = self.tools.iter().find(|t| {
                             t.name() == call.name
                                 || (t.name() == "execute_command"
@@ -234,6 +240,21 @@ Please fix these errors before declaring the task verified and complete.",
                         } else {
                             serde_json::json!({ "error": format!("Tool '{}' not found. Available tools: {}", call.name, self.tools.iter().map(|t| t.name()).collect::<Vec<_>>().join(", ")) })
                         };
+
+                        let tool_duration_ms = tool_start.elapsed().as_millis() as u64;
+                        let res_summary = DevLogger::log_tool_end(
+                            turn,
+                            &call.name,
+                            tool_duration_ms,
+                            &result_value,
+                        );
+
+                        if let Some(hook) = &self.progress_hook {
+                            hook(&format!(
+                                "[tool_done] {} in {}ms: {}",
+                                call.name, tool_duration_ms, res_summary
+                            ));
+                        }
 
                         // Progress control & loop detection
                         if let Err(loop_err) =
@@ -276,6 +297,15 @@ Please fix these errors before declaring the task verified and complete.",
                                 hook("[verification] Running automatic verification checks...");
                             }
                             if let Ok(suite) = verifier.verify_all().await {
+                                DevLogger::log_verification(
+                                    turn,
+                                    if suite.passed { "PASSED" } else { "FAILED" },
+                                    suite.total_duration_ms,
+                                    suite
+                                        .failure_summary
+                                        .as_deref()
+                                        .unwrap_or("All checks passed"),
+                                );
                                 if suite.passed {
                                     if let Some(hook) = &self.progress_hook {
                                         hook(&format!(

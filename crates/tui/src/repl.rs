@@ -34,7 +34,7 @@ use std::{
     path::Path,
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc,
+        Arc, RwLock,
     },
     time::{Duration, Instant},
 };
@@ -46,6 +46,13 @@ use crate::theme::Theme;
 
 // Clean braille spinner frames (geometric characters, no emojis)
 const SPINNER_FRAMES: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+
+#[derive(Clone)]
+pub struct ActiveWorkerProvider {
+    pub provider: Arc<dyn Provider>,
+    pub provider_name: String,
+    pub model: String,
+}
 
 // Slash command definition for autocompletion
 struct SlashCmd {
@@ -77,6 +84,10 @@ const SLASH_COMMANDS: &[SlashCmd] = &[
     SlashCmd {
         name: "/provider",
         description: "Switch provider (/provider gemini|openrouter|mistral)",
+    },
+    SlashCmd {
+        name: "/agent",
+        description: "View or configure active agent provider and model",
     },
     SlashCmd {
         name: "/stats",
@@ -200,6 +211,7 @@ pub struct ReplSession {
     show_model_picker: bool,
     model_picker_index: usize,
     configured_models: Vec<crate::model_picker::ModelOption>,
+    pub active_worker_provider: Arc<RwLock<ActiveWorkerProvider>>,
 }
 
 impl ReplSession {
@@ -214,6 +226,11 @@ impl ReplSession {
         let guard = Arc::new(WorkspaceGuard::new(".", PermissionLevel::FullAutonomy)?);
         let tools = default_tools();
         let tracker = TokenTracker::for_model(&model);
+        let active_worker_provider = Arc::new(RwLock::new(ActiveWorkerProvider {
+            provider: provider.clone(),
+            provider_name: provider_name.clone(),
+            model: model.clone(),
+        }));
 
         let system_prompt = "You are Cunets, a terminal-native Rust AI coding agent.\n\
             PRIMARY DIRECTIVES:\n\
@@ -287,6 +304,7 @@ impl ReplSession {
             show_model_picker: false,
             model_picker_index,
             configured_models,
+            active_worker_provider,
         })
     }
 
@@ -306,9 +324,8 @@ impl ReplSession {
         let (prompt_tx, mut prompt_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
 
         // Background Agent Worker Task
-        let worker_provider = self.provider.clone();
+        let worker_active_provider = self.active_worker_provider.clone();
         let worker_tools = self.tools.clone();
-        let worker_model = self.model.clone();
         let worker_graph = self.graph.clone();
         let worker_storage = self.storage.clone();
         let worker_guard = self.guard.clone();
@@ -323,6 +340,12 @@ impl ReplSession {
                 while worker_paused.load(Ordering::SeqCst) {
                     tokio::time::sleep(Duration::from_millis(80)).await;
                 }
+
+                // Dynamically fetch current provider and model for this turn
+                let (worker_provider, worker_model) = {
+                    let lock = worker_active_provider.read().unwrap();
+                    (lock.provider.clone(), lock.model.clone())
+                };
 
                 let start_time = Instant::now();
                 let is_greeting = ContextPipeline::is_greeting(&prompt);
@@ -903,35 +926,88 @@ impl ReplSession {
         }
     }
 
+    pub fn update_active_provider_and_model(
+        &mut self,
+        new_provider: Arc<dyn Provider>,
+        new_provider_name: String,
+        new_model: String,
+    ) {
+        self.provider = new_provider.clone();
+        self.provider_name = new_provider_name.clone();
+        self.model = new_model.clone();
+        self.tracker = TokenTracker::for_model(&self.model);
+
+        if let Ok(mut lock) = self.active_worker_provider.write() {
+            lock.provider = new_provider;
+            lock.provider_name = new_provider_name.clone();
+            lock.model = new_model.clone();
+        }
+
+        self.config.default_provider = Some(new_provider_name);
+        self.config.default_model = Some(new_model);
+        let _ = self.config.save();
+    }
+
+    pub fn update_active_model(&mut self, new_model: String) {
+        self.model = new_model.clone();
+        self.tracker = TokenTracker::for_model(&self.model);
+
+        if let Ok(mut lock) = self.active_worker_provider.write() {
+            lock.model = new_model.clone();
+        }
+
+        self.config.default_model = Some(new_model);
+        let _ = self.config.save();
+    }
+
     fn switch_to_model(&mut self, chosen: &crate::model_picker::ModelOption) {
         if chosen.provider != self.provider_name {
-            match chosen.provider.as_str() {
-                "gemini" => {
-                    if let Some(key) = &self.config.gemini_api_key {
-                        self.provider = Arc::new(GeminiProvider::new(key.clone()));
-                        self.provider_name = "gemini".to_string();
-                    }
-                }
-                "openrouter" => {
-                    if let Some(key) = &self.config.openrouter_api_key {
-                        self.provider = Arc::new(OpenRouterProvider::new(key.clone()));
-                        self.provider_name = "openrouter".to_string();
-                    }
-                }
-                "mistral" => {
-                    if let Some(key) = &self.config.mistral_api_key {
-                        self.provider = Arc::new(MistralProvider::new(key.clone()));
-                        self.provider_name = "mistral".to_string();
-                    }
-                }
-                _ => {}
-            }
+            let new_provider_res: Option<Arc<dyn Provider>> = match chosen.provider.as_str() {
+                "gemini" => self
+                    .config
+                    .gemini_api_key
+                    .as_ref()
+                    .map(|key| Arc::new(GeminiProvider::new(key.clone())) as Arc<dyn Provider>),
+                "openrouter" => self
+                    .config
+                    .openrouter_api_key
+                    .as_ref()
+                    .map(|key| Arc::new(OpenRouterProvider::new(key.clone())) as Arc<dyn Provider>),
+                "mistral" => self
+                    .config
+                    .mistral_api_key
+                    .as_ref()
+                    .map(|key| Arc::new(MistralProvider::new(key.clone())) as Arc<dyn Provider>),
+                _ => None,
+            };
+
+            let Some(new_p) = new_provider_res else {
+                self.chat_entries.push(ChatEntry {
+                    entry_type: EntryType::Error,
+                    content: format!(
+                        "Cannot switch to provider '{}': API key is not configured.",
+                        chosen.provider
+                    ),
+                    timestamp: current_timestamp(),
+                });
+                return;
+            };
+
+            self.update_active_provider_and_model(
+                new_p,
+                chosen.provider.clone(),
+                chosen.model_id.clone(),
+            );
+        } else {
+            self.update_active_model(chosen.model_id.clone());
         }
-        self.model = chosen.model_id.clone();
-        self.tracker = TokenTracker::for_model(&self.model);
+
         self.chat_entries.push(ChatEntry {
             entry_type: EntryType::System,
-            content: format!("Switched active model to {} ({})", self.model, self.provider_name),
+            content: format!(
+                "Switched active model to {} ({})",
+                self.model, self.provider_name
+            ),
             timestamp: current_timestamp(),
         });
     }
@@ -1130,8 +1206,7 @@ impl ReplSession {
                     self.toggle_model_picker();
                 } else {
                     let new_model = parts[1].to_string();
-                    self.model = new_model.clone();
-                    self.tracker = TokenTracker::for_model(&self.model);
+                    self.update_active_model(new_model.clone());
                     self.chat_entries.push(ChatEntry {
                         entry_type: EntryType::System,
                         content: format!("Active model switched to {}", new_model),
@@ -1144,8 +1219,8 @@ impl ReplSession {
                     self.chat_entries.push(ChatEntry {
                         entry_type: EntryType::System,
                         content: format!(
-                            "Current provider: {}\nUsage: /provider <gemini|openrouter|mistral>",
-                            self.provider_name
+                            "Current provider: {}\nActive model:    {}\nUsage: /provider <gemini|openrouter|mistral>",
+                            self.provider_name, self.model
                         ),
                         timestamp: current_timestamp(),
                     });
@@ -1154,9 +1229,110 @@ impl ReplSession {
                     match p.as_str() {
                         "gemini" => {
                             if let Some(key) = &self.config.gemini_api_key {
-                                self.provider = Arc::new(GeminiProvider::new(key.clone()));
-                                self.provider_name = "gemini".to_string();
-                                self.model = "gemini-3.1-flash-lite".to_string();
+                                let prov = Arc::new(GeminiProvider::new(key.clone()));
+                                let model = "gemini-3.1-flash-lite".to_string();
+                                self.update_active_provider_and_model(prov, "gemini".to_string(), model);
+                                self.chat_entries.push(ChatEntry {
+                                    entry_type: EntryType::System,
+                                    content: format!("Switched to Gemini ({})", self.model),
+                                    timestamp: current_timestamp(),
+                                });
+                            } else {
+                                self.chat_entries.push(ChatEntry {
+                                    entry_type: EntryType::Error,
+                                    content: "Gemini API key not configured. Run 'cunets config set-key gemini <key>' or set GEMINI_API_KEY.".to_string(),
+                                    timestamp: current_timestamp(),
+                                });
+                            }
+                        }
+                        "openrouter" => {
+                            if let Some(key) = &self.config.openrouter_api_key {
+                                let prov = Arc::new(OpenRouterProvider::new(key.clone()));
+                                let model = "anthropic/claude-sonnet-5.5".to_string();
+                                self.update_active_provider_and_model(prov, "openrouter".to_string(), model);
+                                self.chat_entries.push(ChatEntry {
+                                    entry_type: EntryType::System,
+                                    content: format!("Switched to OpenRouter ({})", self.model),
+                                    timestamp: current_timestamp(),
+                                });
+                            } else {
+                                self.chat_entries.push(ChatEntry {
+                                    entry_type: EntryType::Error,
+                                    content: "OpenRouter API key not configured. Run 'cunets config set-key openrouter <key>' or set OPENROUTER_API_KEY.".to_string(),
+                                    timestamp: current_timestamp(),
+                                });
+                            }
+                        }
+                        "mistral" => {
+                            if let Some(key) = &self.config.mistral_api_key {
+                                let prov = Arc::new(MistralProvider::new(key.clone()));
+                                let model = "codestral-latest".to_string();
+                                self.update_active_provider_and_model(prov, "mistral".to_string(), model);
+                                self.chat_entries.push(ChatEntry {
+                                    entry_type: EntryType::System,
+                                    content: format!("Switched to Mistral ({})", self.model),
+                                    timestamp: current_timestamp(),
+                                });
+                            } else {
+                                self.chat_entries.push(ChatEntry {
+                                    entry_type: EntryType::Error,
+                                    content: "Mistral API key not configured. Run 'cunets config set-key mistral <key>' or set MISTRAL_API_KEY.".to_string(),
+                                    timestamp: current_timestamp(),
+                                });
+                            }
+                        }
+                        _ => {
+                            self.chat_entries.push(ChatEntry {
+                                entry_type: EntryType::Error,
+                                content: format!(
+                                    "Unknown provider '{}'. Supported: gemini, openrouter, mistral",
+                                    p
+                                ),
+                                timestamp: current_timestamp(),
+                            });
+                        }
+                    }
+                }
+            }
+            "/agent" => {
+                if parts.len() < 2 {
+                    let status_str = match &self.agent_status {
+                        AgentStatus::Idle => "idle",
+                        AgentStatus::Reasoning => "reasoning",
+                        AgentStatus::Writing => "writing",
+                        AgentStatus::ExecutingTool(t) => t.as_str(),
+                        AgentStatus::Paused => "paused",
+                    };
+                    self.chat_entries.push(ChatEntry {
+                        entry_type: EntryType::System,
+                        content: format!(
+                            "Agent Configuration:\n  Provider: {}\n  Model:    {}\n  Status:   {}\n\nCommands:\n  /provider <gemini|openrouter|mistral>\n  /model <model-name>\n  /model (open model picker dropdown)",
+                            self.provider_name, self.model, status_str
+                        ),
+                        timestamp: current_timestamp(),
+                    });
+                } else {
+                    let target = if parts[1].eq_ignore_ascii_case("provider") && parts.len() >= 3 {
+                        parts[2].to_lowercase()
+                    } else if parts[1].eq_ignore_ascii_case("model") && parts.len() >= 3 {
+                        let m = parts[2].to_string();
+                        self.update_active_model(m.clone());
+                        self.chat_entries.push(ChatEntry {
+                            entry_type: EntryType::System,
+                            content: format!("Active model switched to {}", m),
+                            timestamp: current_timestamp(),
+                        });
+                        return Ok(false);
+                    } else {
+                        parts[1].to_lowercase()
+                    };
+
+                    match target.as_str() {
+                        "gemini" => {
+                            if let Some(key) = &self.config.gemini_api_key {
+                                let prov = Arc::new(GeminiProvider::new(key.clone()));
+                                let model = "gemini-3.1-flash-lite".to_string();
+                                self.update_active_provider_and_model(prov, "gemini".to_string(), model);
                                 self.chat_entries.push(ChatEntry {
                                     entry_type: EntryType::System,
                                     content: format!("Switched to Gemini ({})", self.model),
@@ -1172,9 +1348,9 @@ impl ReplSession {
                         }
                         "openrouter" => {
                             if let Some(key) = &self.config.openrouter_api_key {
-                                self.provider = Arc::new(OpenRouterProvider::new(key.clone()));
-                                self.provider_name = "openrouter".to_string();
-                                self.model = "anthropic/claude-3.5-sonnet".to_string();
+                                let prov = Arc::new(OpenRouterProvider::new(key.clone()));
+                                let model = "anthropic/claude-sonnet-5.5".to_string();
+                                self.update_active_provider_and_model(prov, "openrouter".to_string(), model);
                                 self.chat_entries.push(ChatEntry {
                                     entry_type: EntryType::System,
                                     content: format!("Switched to OpenRouter ({})", self.model),
@@ -1190,9 +1366,9 @@ impl ReplSession {
                         }
                         "mistral" => {
                             if let Some(key) = &self.config.mistral_api_key {
-                                self.provider = Arc::new(MistralProvider::new(key.clone()));
-                                self.provider_name = "mistral".to_string();
-                                self.model = "codestral-latest".to_string();
+                                let prov = Arc::new(MistralProvider::new(key.clone()));
+                                let model = "codestral-latest".to_string();
+                                self.update_active_provider_and_model(prov, "mistral".to_string(), model);
                                 self.chat_entries.push(ChatEntry {
                                     entry_type: EntryType::System,
                                     content: format!("Switched to Mistral ({})", self.model),
@@ -1206,13 +1382,11 @@ impl ReplSession {
                                 });
                             }
                         }
-                        _ => {
+                        other_model => {
+                            self.update_active_model(other_model.to_string());
                             self.chat_entries.push(ChatEntry {
-                                entry_type: EntryType::Error,
-                                content: format!(
-                                    "Unknown provider '{}'. Supported: gemini, openrouter, mistral",
-                                    p
-                                ),
+                                entry_type: EntryType::System,
+                                content: format!("Active model switched to {}", other_model),
                                 timestamp: current_timestamp(),
                             });
                         }
@@ -2150,6 +2324,11 @@ mod tests {
             show_model_picker: false,
             model_picker_index: 0,
             configured_models: Vec::new(),
+            active_worker_provider: Arc::new(RwLock::new(ActiveWorkerProvider {
+                provider: Arc::new(providers::gemini::GeminiProvider::new("test".to_string())),
+                provider_name: "test".to_string(),
+                model: "test".to_string(),
+            })),
         };
 
         // 1. Test multi-line bracketed paste
@@ -2178,5 +2357,86 @@ mod tests {
         session.handle_paste("line1\r\nline2\r\nline3".to_string());
         assert_eq!(session.input_buffer, "line1\nline2\nline3");
         assert_eq!(session.cursor_position, 17);
+    }
+
+    #[test]
+    fn test_active_worker_provider_sync_on_switch() {
+        std::env::set_var("CONETS_CONFIG_PATH", "/tmp/conets_test_repl_config.json");
+        let storage = Arc::new(storage::Storage::open(":memory:").unwrap());
+        let graph = Arc::new(graph::CodebaseGraph::new(storage.clone()));
+        let mut session = ReplSession {
+            config: conets_core::Config {
+                gemini_api_key: Some("key-gemini".to_string()),
+                openrouter_api_key: Some("key-openrouter".to_string()),
+                ..Default::default()
+            },
+            storage,
+            graph,
+            provider_name: "gemini".to_string(),
+            model: "gemini-3.1-flash-lite".to_string(),
+            provider: Arc::new(providers::gemini::GeminiProvider::new("key-gemini".to_string())),
+            tools: Vec::new(),
+            guard: Arc::new(
+                safety::WorkspaceGuard::new(
+                    std::path::PathBuf::from("."),
+                    safety::PermissionLevel::WorkspaceWrite,
+                )
+                .unwrap(),
+            ),
+            tracker: observability::TokenTracker::new(0.0, 0.0),
+            messages: Vec::new(),
+            chat_entries: Vec::new(),
+            message_queue: VecDeque::new(),
+            streaming_response: None,
+            input_buffer: String::new(),
+            cursor_position: 0,
+            history: Vec::new(),
+            history_index: None,
+            agent_status: AgentStatus::Idle,
+            is_paused: Arc::new(AtomicBool::new(false)),
+            scroll_offset: 0,
+            auto_scroll: true,
+            spinner_idx: 0,
+            last_tick: Instant::now(),
+            show_model_picker: false,
+            model_picker_index: 0,
+            configured_models: Vec::new(),
+            active_worker_provider: Arc::new(RwLock::new(ActiveWorkerProvider {
+                provider: Arc::new(providers::gemini::GeminiProvider::new("key-gemini".to_string())),
+                provider_name: "gemini".to_string(),
+                model: "gemini-3.1-flash-lite".to_string(),
+            })),
+        };
+
+        // 1. Initial state
+        {
+            let lock = session.active_worker_provider.read().unwrap();
+            assert_eq!(lock.provider_name, "gemini");
+            assert_eq!(lock.model, "gemini-3.1-flash-lite");
+        }
+
+        // 2. Switch model
+        session.update_active_model("gemini-2.5-pro".to_string());
+        assert_eq!(session.model, "gemini-2.5-pro");
+        {
+            let lock = session.active_worker_provider.read().unwrap();
+            assert_eq!(lock.model, "gemini-2.5-pro");
+        }
+
+        // 3. Switch provider via switch_to_model
+        let chosen = crate::model_picker::ModelOption {
+            provider: "openrouter".to_string(),
+            model_id: "anthropic/claude-sonnet-5.5".to_string(),
+            description: "Coding model".to_string(),
+            is_configured: true,
+        };
+        session.switch_to_model(&chosen);
+        assert_eq!(session.provider_name, "openrouter");
+        assert_eq!(session.model, "anthropic/claude-sonnet-5.5");
+        {
+            let lock = session.active_worker_provider.read().unwrap();
+            assert_eq!(lock.provider_name, "openrouter");
+            assert_eq!(lock.model, "anthropic/claude-sonnet-5.5");
+        }
     }
 }

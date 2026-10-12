@@ -78,6 +78,7 @@ impl Provider for MistralProvider {
             messages,
             tools,
             temperature: request.temperature,
+            max_tokens: None,
         };
 
         let res = self

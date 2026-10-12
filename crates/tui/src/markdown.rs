@@ -61,21 +61,19 @@ impl MarkdownRenderer {
             }
 
             // Horizontal rule (--- or *** or ___)
-            if trimmed.starts_with("---")
+            if (trimmed.starts_with("---")
                 || trimmed.starts_with("***")
-                || trimmed.starts_with("___")
-            {
-                if trimmed
+                || trimmed.starts_with("___"))
+                && trimmed
                     .chars()
                     .all(|c| c == '-' || c == '*' || c == '_' || c.is_whitespace())
-                    && trimmed.len() >= 3
-                {
-                    lines.push(Line::from(vec![Span::styled(
-                        "  ------------------------------------------------",
-                        Style::default().fg(Theme::BORDER),
-                    )]));
-                    continue;
-                }
+                && trimmed.len() >= 3
+            {
+                lines.push(Line::from(vec![Span::styled(
+                    "  ------------------------------------------------",
+                    Style::default().fg(Theme::BORDER),
+                )]));
+                continue;
             }
 
             // Headings

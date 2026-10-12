@@ -11,6 +11,7 @@ pub struct OpenRouterProvider {
     client: Client,
     api_key: String,
     base_url: String,
+    max_tokens: Option<u32>,
 }
 
 impl OpenRouterProvider {
@@ -19,11 +20,17 @@ impl OpenRouterProvider {
             client: Client::new(),
             api_key,
             base_url: "https://openrouter.ai/api/v1/chat/completions".to_string(),
+            max_tokens: Some(3000),
         }
     }
 
     pub fn with_base_url(mut self, url: String) -> Self {
         self.base_url = url;
+        self
+    }
+
+    pub fn with_max_tokens(mut self, max: u32) -> Self {
+        self.max_tokens = Some(max);
         self
     }
 }
@@ -77,6 +84,8 @@ pub struct ChatRequest {
     pub tools: Option<Vec<ChatTool>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub temperature: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_tokens: Option<u32>,
 }
 
 #[derive(Deserialize, Debug)]
@@ -198,7 +207,7 @@ pub fn parse_chat_response(
     if let Some(tcs) = choice.message.tool_calls {
         for tc in tcs {
             let parsed_args: serde_json::Value = serde_json::from_str(&tc.function.arguments)
-                .unwrap_or_else(|_| serde_json::Value::String(tc.function.arguments));
+                .unwrap_or(serde_json::Value::String(tc.function.arguments));
             tool_calls.push(ToolCall {
                 id: tc.id,
                 name: tc.function.name,
@@ -288,11 +297,19 @@ impl Provider for OpenRouterProvider {
             )
         };
 
+        let model = match request.model.as_str() {
+            "anthropic/claude-3.5-sonnet"
+            | "claude-3.5-sonnet"
+            | "anthropic/claude-3-5-sonnet-20241022" => "anthropic/claude-sonnet-5.5".to_string(),
+            other => other.to_string(),
+        };
+
         let req_body = ChatRequest {
-            model: request.model,
+            model,
             messages,
             tools,
             temperature: request.temperature,
+            max_tokens: self.max_tokens.or(Some(3000)),
         };
 
         let res = self
@@ -307,8 +324,20 @@ impl Provider for OpenRouterProvider {
             .map_err(|e| ConetsError::ProviderError(e.to_string()))?;
 
         if !res.status().is_success() {
+            let status = res.status();
             let text = res.text().await.unwrap_or_default();
-            return Err(ConetsError::ProviderError(format!("OpenRouter API error: {}", text)));
+            let parsed_msg = serde_json::from_str::<serde_json::Value>(&text)
+                .ok()
+                .and_then(|v| {
+                    v.get("error")
+                        .and_then(|e| e.get("message"))
+                        .and_then(|m| m.as_str().map(|s| s.to_string()))
+                })
+                .unwrap_or_else(|| text.clone());
+            return Err(ConetsError::ProviderError(format!(
+                "OpenRouter API error ({}): {}",
+                status, parsed_msg
+            )));
         }
 
         let data: ChatResponse = res

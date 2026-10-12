@@ -46,12 +46,24 @@ enum Commands {
         #[arg(short = 's', long)]
         select_model: bool,
     },
-    /// Interactive dropdown to select active model from configured providers
-    Model,
+    /// Interactive dropdown or command to select active model
+    Model {
+        /// Optional model name to set as active default (opens dropdown if omitted)
+        model: Option<String>,
+    },
     /// Launch full-screen Ratatui codebase graph & relationship dashboard
     Dashboard,
-    /// List configured providers and their capabilities
-    Providers,
+    /// List configured providers or switch active default provider
+    #[command(alias = "provider")]
+    Providers {
+        /// Optional provider to switch to as active default (gemini, openrouter, mistral)
+        provider: Option<String>,
+    },
+    /// Manage or switch active agent provider and model
+    Agent {
+        /// Target provider (gemini, openrouter, mistral) or model to activate
+        target: Option<String>,
+    },
     /// Discover available models or view recommended models
     Models {
         #[arg(short, long)]
@@ -149,15 +161,25 @@ async fn main() -> anyhow::Result<()> {
     let mut config = Config::load();
 
     match cli.command {
-        Some(Commands::Model) => {
-            if let Some(selected) = tui::select_model_dialog(&mut config)? {
-                println!(
-                    "[done] Selected model '{}' from provider '{}' as active default.",
-                    selected.model_id, selected.provider
-                );
-            } else {
-                println!("Model selection cancelled.");
-            }
+        Some(Commands::Model { model }) => {
+            let chosen_model = match model {
+                Some(m) if !m.trim().is_empty() => m,
+                _ => {
+                    if let Some(selected) = tui::select_model_dialog(&mut config)? {
+                        println!(
+                            "[done] Selected model '{}' from provider '{}' as active default.",
+                            selected.model_id, selected.provider
+                        );
+                        return Ok(());
+                    } else {
+                        println!("Model selection cancelled.");
+                        return Ok(());
+                    }
+                }
+            };
+            config.default_model = Some(chosen_model.clone());
+            config.save()?;
+            println!("[done] Default model set to '{}'", chosen_model);
         }
         Some(Commands::Repl { provider, model, select_model }) => {
             if select_model || cli.select_model {
@@ -171,8 +193,66 @@ async fn main() -> anyhow::Result<()> {
             let _ = indexer.index_workspace(Path::new("."));
             tui::run_dashboard(storage, graph)?;
         }
-        Some(Commands::Providers) => {
-            print_providers(&config);
+        Some(Commands::Providers { provider }) => {
+            if let Some(p) = provider {
+                let p_lower = p.to_lowercase();
+                let default_for_p = match p_lower.as_str() {
+                    "gemini" => "gemini-3.1-flash-lite",
+                    "openrouter" => "anthropic/claude-sonnet-5.5",
+                    "mistral" => "codestral-latest",
+                    _ => {
+                        eprintln!(
+                            "Unsupported provider '{}'. Supported: gemini, openrouter, mistral",
+                            p
+                        );
+                        return Ok(());
+                    }
+                };
+                config.default_provider = Some(p_lower.clone());
+                config.default_model = Some(default_for_p.to_string());
+                config.save()?;
+                println!(
+                    "[done] Default provider set to '{}' (default model: '{}')",
+                    p_lower, default_for_p
+                );
+            } else {
+                print_providers(&config);
+            }
+        }
+        Some(Commands::Agent { target }) => {
+            if let Some(t) = target {
+                let t_lower = t.to_lowercase();
+                if t_lower == "gemini" || t_lower == "openrouter" || t_lower == "mistral" {
+                    let default_for_p = match t_lower.as_str() {
+                        "gemini" => "gemini-3.1-flash-lite",
+                        "openrouter" => "anthropic/claude-sonnet-5.5",
+                        "mistral" => "codestral-latest",
+                        _ => unreachable!(),
+                    };
+                    config.default_provider = Some(t_lower.clone());
+                    config.default_model = Some(default_for_p.to_string());
+                    config.save()?;
+                    println!(
+                        "[done] Agent provider set to '{}' (model: '{}')",
+                        t_lower, default_for_p
+                    );
+                } else {
+                    config.default_model = Some(t.clone());
+                    config.save()?;
+                    println!("[done] Agent model set to '{}'", t);
+                }
+            } else {
+                println!("Current Agent Configuration:");
+                println!("---------------------------");
+                println!(
+                    "Provider: {}",
+                    config.default_provider.as_deref().unwrap_or("gemini (default)")
+                );
+                println!(
+                    "Model:    {}",
+                    config.default_model.as_deref().unwrap_or("gemini-3.1-flash-lite (default)")
+                );
+            }
         }
         Some(Commands::Models { provider }) => {
             let provider_name = provider
@@ -295,9 +375,26 @@ async fn main() -> anyhow::Result<()> {
                 );
             }
             ConfigAction::SetProvider { provider } => {
-                config.default_provider = Some(provider.clone());
+                let p = provider.to_lowercase();
+                let default_for_p = match p.as_str() {
+                    "gemini" => "gemini-3.1-flash-lite",
+                    "openrouter" => "anthropic/claude-sonnet-5.5",
+                    "mistral" => "codestral-latest",
+                    _ => {
+                        eprintln!(
+                            "Unsupported provider '{}'. Supported: gemini, openrouter, mistral",
+                            p
+                        );
+                        return Ok(());
+                    }
+                };
+                config.default_provider = Some(p.clone());
+                config.default_model = Some(default_for_p.to_string());
                 config.save()?;
-                println!("Default provider set to '{}'", provider);
+                println!(
+                    "Default provider set to '{}' (default model: '{}')",
+                    p, default_for_p
+                );
             }
             ConfigAction::SetModel { model } => {
                 let chosen_model = match model {
@@ -365,7 +462,7 @@ async fn main() -> anyhow::Result<()> {
                     println!(
                         "Graph Expansion for node: {} ({})",
                         neighborhood.root.name,
-                        neighborhood.root.kind.to_string()
+                        neighborhood.root.kind
                     );
                     println!(
                         "Path: {}:{:?}",
@@ -373,14 +470,14 @@ async fn main() -> anyhow::Result<()> {
                     );
                     println!("\nConnected Nodes ({}):", neighborhood.nodes.len());
                     for n in &neighborhood.nodes {
-                        println!("  • {} ({}) [{}]", n.name, n.kind.to_string(), n.path);
+                        println!("  • {} ({}) [{}]", n.name, n.kind, n.path);
                     }
                     println!("\nConnected Edges ({}):", neighborhood.edges.len());
                     for e in &neighborhood.edges {
                         println!(
                             "  • {} --[{}]--> {}",
                             e.source_id,
-                            e.kind.to_string(),
+                            e.kind,
                             e.target_id
                         );
                     }
@@ -395,7 +492,7 @@ async fn main() -> anyhow::Result<()> {
                             println!(
                                 "  • {} ({}) at {}:{:?}",
                                 c.name,
-                                c.kind.to_string(),
+                                c.kind,
                                 c.path,
                                 c.start_line
                             );
@@ -412,7 +509,7 @@ async fn main() -> anyhow::Result<()> {
                             println!(
                                 "  • {} ({}) at {}:{:?}",
                                 c.name,
-                                c.kind.to_string(),
+                                c.kind,
                                 c.path,
                                 c.start_line
                             );
@@ -430,7 +527,7 @@ async fn main() -> anyhow::Result<()> {
                             println!(
                                 "  • {} ({}) in {}:{:?}",
                                 n.name,
-                                n.kind.to_string(),
+                                n.kind,
                                 n.path,
                                 n.start_line
                             );
@@ -462,7 +559,7 @@ async fn main() -> anyhow::Result<()> {
                 println!("No symbols found matching '{}'", symbol);
             } else {
                 for node in nodes {
-                    println!("\nSymbol: {} ({})", node.name, node.kind.to_string());
+                    println!("\nSymbol: {} ({})", node.name, node.kind);
                     println!("Path:   {}:{:?}", node.path, node.start_line);
                     let callers = graph.get_callers(&node.id)?;
                     if !callers.is_empty() {
@@ -512,7 +609,7 @@ fn print_recommended_gemini() {
 
 fn print_recommended_openrouter() {
     println!("Recommended OpenRouter Models:");
-    println!("  • anthropic/claude-3.5-sonnet (Primary coding model)");
+    println!("  • anthropic/claude-sonnet-5.5 (Primary coding model)");
     println!("  • google/gemini-2.5-flash    (Low-cost fast exploration)");
     println!("  • qwen/qwen-2.5-coder-32b-instruct (Cost-efficient code generation)");
     println!("  • deepseek/deepseek-chat     (High performance coding)");
@@ -570,7 +667,7 @@ trait ConfigExt {
 
 impl ConfigExt for Option<String> {
     fn is_empty_or_none(&self) -> bool {
-        self.as_ref().map_or(true, |s| s.is_empty())
+        self.as_ref().is_none_or(|s| s.is_empty())
     }
 }
 
@@ -614,6 +711,7 @@ fn resolve_provider_and_model(
     config: &mut Config,
 ) -> anyhow::Result<(String, String, Arc<dyn Provider>)> {
     let provider_name = preferred_provider
+        .clone()
         .or_else(|| config.default_provider.clone())
         .unwrap_or_else(|| {
             if config.gemini_api_key.is_some() {
@@ -654,7 +752,7 @@ fn resolve_provider_and_model(
                 };
                 (
                     Arc::new(OpenRouterProvider::new(key)),
-                    "anthropic/claude-3.5-sonnet".to_string(),
+                    "anthropic/claude-sonnet-5.5".to_string(),
                 )
             }
             "mistral" => {
@@ -679,9 +777,32 @@ fn resolve_provider_and_model(
             }
         };
 
-    let model = preferred_model
-        .or_else(|| config.default_model.clone())
-        .unwrap_or(default_model);
+    let model = preferred_model.unwrap_or_else(|| {
+        if preferred_provider.is_some()
+            && config.default_provider.as_deref() != preferred_provider.as_deref()
+        {
+            default_model.clone()
+        } else if let Some(m) = &config.default_model {
+            let is_mismatched = match provider_name.to_lowercase().as_str() {
+                "gemini" => {
+                    m.contains("claude")
+                        || m.contains("mistral")
+                        || m.contains("codestral")
+                        || m.contains('/')
+                }
+                "mistral" => m.contains("gemini") || m.contains("claude") || m.contains('/'),
+                "openrouter" => m.starts_with("gemini-") || m == "codestral-latest",
+                _ => false,
+            };
+            if is_mismatched {
+                default_model.clone()
+            } else {
+                m.clone()
+            }
+        } else {
+            default_model.clone()
+        }
+    });
 
     Ok((provider_name, model, provider))
 }
