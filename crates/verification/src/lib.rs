@@ -10,7 +10,7 @@ pub use types::{
     CheckResult, CheckStage, CheckStatus, SandboxMode, VerificationLimits, VerificationSuiteResult,
 };
 
-use conets_core::errors::ConetsError;
+use cunets_core::errors::CunetsError;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::process::Stdio;
@@ -49,7 +49,7 @@ impl Verifier {
         args: &[&str],
         working_dir: &Path,
         timeout_secs: u64,
-    ) -> Result<CommandOutput, ConetsError> {
+    ) -> Result<CommandOutput, CunetsError> {
         let start = std::time::Instant::now();
 
         let child = Command::new(cmd_name)
@@ -58,18 +58,18 @@ impl Verifier {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(|e| ConetsError::ToolError(format!("Failed to spawn {}: {}", cmd_name, e)))?;
+            .map_err(|e| CunetsError::ToolError(format!("Failed to spawn {}: {}", cmd_name, e)))?;
 
         let timeout_duration = std::time::Duration::from_secs(timeout_secs);
         let output = tokio::time::timeout(timeout_duration, child.wait_with_output())
             .await
             .map_err(|_| {
-                ConetsError::ToolError(format!(
+                CunetsError::ToolError(format!(
                     "Command '{}' timed out after {}s",
                     cmd_name, timeout_secs
                 ))
             })?
-            .map_err(|e| ConetsError::ToolError(format!("Command execution failed: {}", e)))?;
+            .map_err(|e| CunetsError::ToolError(format!("Command execution failed: {}", e)))?;
 
         let duration_ms = start.elapsed().as_millis() as u64;
 
@@ -89,7 +89,7 @@ impl Verifier {
         working_dir: &Path,
         command_line: &str,
         timeout_secs: u64,
-    ) -> Result<CommandOutput, ConetsError> {
+    ) -> Result<CommandOutput, CunetsError> {
         #[cfg(target_os = "windows")]
         let (shell, flag) = ("cmd.exe", "/C");
         #[cfg(not(target_os = "windows"))]
@@ -101,7 +101,7 @@ impl Verifier {
     pub async fn run_tests(
         working_dir: &Path,
         filter: Option<&str>,
-    ) -> Result<CommandOutput, ConetsError> {
+    ) -> Result<CommandOutput, CunetsError> {
         let mut args = vec!["test"];
         if let Some(f) = filter {
             args.push("--");
@@ -110,18 +110,18 @@ impl Verifier {
         Self::run_command("cargo", &args, working_dir, 60).await
     }
 
-    pub async fn run_build(working_dir: &Path) -> Result<CommandOutput, ConetsError> {
+    pub async fn run_build(working_dir: &Path) -> Result<CommandOutput, CunetsError> {
         Self::run_command("cargo", &["check"], working_dir, 60).await
     }
 
-    pub async fn git_status(working_dir: &Path) -> Result<CommandOutput, ConetsError> {
+    pub async fn git_status(working_dir: &Path) -> Result<CommandOutput, CunetsError> {
         Self::run_command("git", &["status", "--porcelain"], working_dir, 15).await
     }
 
     pub async fn git_diff(
         working_dir: &Path,
         file_path: Option<&str>,
-    ) -> Result<CommandOutput, ConetsError> {
+    ) -> Result<CommandOutput, CunetsError> {
         let mut args = vec!["diff"];
         if let Some(path) = file_path {
             args.push("--");
@@ -135,7 +135,7 @@ impl Verifier {
         message: &str,
         files: Option<&[String]>,
         auto_stage: bool,
-    ) -> Result<CommandOutput, ConetsError> {
+    ) -> Result<CommandOutput, CunetsError> {
         if let Some(files) = files {
             if !files.is_empty() {
                 let mut add_args: Vec<&str> = vec!["add", "--"];
@@ -160,7 +160,7 @@ impl Verifier {
     pub async fn git_log(
         working_dir: &Path,
         max_count: usize,
-    ) -> Result<CommandOutput, ConetsError> {
+    ) -> Result<CommandOutput, CunetsError> {
         let count_str = format!("-n{}", max_count.max(1));
         Self::run_command("git", &["log", "--oneline", &count_str], working_dir, 15).await
     }

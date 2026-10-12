@@ -1,10 +1,10 @@
-# Conets Architecture Proposal
+# Cunets Architecture Proposal
 
 ## 1. Overview
-Conets is a terminal-native AI coding harness built in Rust. It utilizes a shared codebase graph, native tool-calling, and explicit context retrieval to provide an accurate, token-efficient, and autonomous coding assistant.
+Cunets is a terminal-native AI coding harness built in Rust. It utilizes a shared codebase graph, native tool-calling, and explicit context retrieval to provide an accurate, token-efficient, and autonomous coding assistant.
 
 ## 2. Workspace Structure
-Conets is designed as a Cargo workspace with the following crates to ensure modularity:
+Cunets is designed as a Cargo workspace with the following crates to ensure modularity:
 
 - **cli**: Command-line interface handling user interaction, sessions, and visual outputs.
 - **core**: Shared primitives, configuration, error types, and application state.

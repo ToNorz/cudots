@@ -1,4 +1,4 @@
-use crate::errors::ConetsError;
+use crate::errors::CunetsError;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -31,51 +31,26 @@ impl Config {
     pub fn default_config_path() -> PathBuf {
         #[cfg(test)]
         {
-            if let Ok(custom) = std::env::var("CONETS_CONFIG_PATH") {
-                return PathBuf::from(custom);
-            }
             if let Ok(custom) = std::env::var("CUNETS_CONFIG_PATH") {
                 return PathBuf::from(custom);
             }
-            return std::env::temp_dir().join("conets_test_default_config.json");
+            return std::env::temp_dir().join("cunets_test_default_config.json");
         }
 
         #[cfg(not(test))]
         {
-            if let Ok(custom) = std::env::var("CONETS_CONFIG_PATH") {
-                return PathBuf::from(custom);
-            }
             if let Ok(custom) = std::env::var("CUNETS_CONFIG_PATH") {
                 return PathBuf::from(custom);
             }
 
             if let Ok(home) = std::env::var("HOME") {
-                let cunets_path = PathBuf::from(&home)
+                return PathBuf::from(&home)
                     .join(".config")
                     .join("cunets")
                     .join("config.json");
-                if cunets_path.exists() {
-                    return cunets_path;
-                }
-                let conets_path = PathBuf::from(&home)
-                    .join(".config")
-                    .join("conets")
-                    .join("config.json");
-                if conets_path.exists() {
-                    return conets_path;
-                }
-                // If neither file exists yet, check directory preference
-                let conets_dir = PathBuf::from(&home).join(".config").join("conets");
-                if conets_dir.exists() {
-                    conets_path
-                } else {
-                    cunets_path
-                }
-            } else if Path::new(".cunets/config.json").exists() {
-                PathBuf::from(".cunets").join("config.json")
-            } else {
-                PathBuf::from(".conets").join("config.json")
             }
+
+            PathBuf::from(".cunets").join("config.json")
         }
     }
 
@@ -107,32 +82,32 @@ impl Config {
                 cfg.mistral_api_key = Some(key);
             }
         }
-        if let Ok(provider) = std::env::var("CONETS_DEFAULT_PROVIDER") {
+        if let Ok(provider) = std::env::var("CUNETS_DEFAULT_PROVIDER") {
             if !provider.trim().is_empty() {
                 cfg.default_provider = Some(provider);
             }
         }
-        if let Ok(model) = std::env::var("CONETS_DEFAULT_MODEL") {
+        if let Ok(model) = std::env::var("CUNETS_DEFAULT_MODEL") {
             if !model.trim().is_empty() {
                 cfg.default_model = Some(model);
             }
         }
-        if let Ok(val) = std::env::var("CONETS_VERIFICATION_ENABLED") {
+        if let Ok(val) = std::env::var("CUNETS_VERIFICATION_ENABLED") {
             if let Ok(b) = val.parse::<bool>() {
                 cfg.verification_enabled = Some(b);
             }
         }
-        if let Ok(val) = std::env::var("CONETS_VERIFICATION_MAX_REPAIR_ROUNDS") {
+        if let Ok(val) = std::env::var("CUNETS_VERIFICATION_MAX_REPAIR_ROUNDS") {
             if let Ok(n) = val.parse::<usize>() {
                 cfg.verification_max_repair_rounds = Some(n);
             }
         }
-        if let Ok(val) = std::env::var("CONETS_VERIFICATION_SANDBOX_MODE") {
+        if let Ok(val) = std::env::var("CUNETS_VERIFICATION_SANDBOX_MODE") {
             if !val.trim().is_empty() {
                 cfg.verification_sandbox_mode = Some(val.trim().to_lowercase());
             }
         }
-        if let Ok(val) = std::env::var("CONETS_VERIFICATION_NETWORK_ENABLED") {
+        if let Ok(val) = std::env::var("CUNETS_VERIFICATION_NETWORK_ENABLED") {
             if let Ok(b) = val.parse::<bool>() {
                 cfg.verification_network_enabled = Some(b);
             }
@@ -141,13 +116,13 @@ impl Config {
         cfg
     }
 
-    pub fn load_from_file(path: &Path) -> Result<Self, ConetsError> {
+    pub fn load_from_file(path: &Path) -> Result<Self, CunetsError> {
         if !path.exists() {
             return Ok(Self::default());
         }
 
         let content = fs::read_to_string(path).map_err(|e| {
-            ConetsError::ConfigError(format!(
+            CunetsError::ConfigError(format!(
                 "Failed to read config file {}: {}",
                 path.display(),
                 e
@@ -155,20 +130,20 @@ impl Config {
         })?;
 
         let cfg: Config = serde_json::from_str(&content).map_err(|e| {
-            ConetsError::ConfigError(format!("Invalid config JSON in {}: {}", path.display(), e))
+            CunetsError::ConfigError(format!("Invalid config JSON in {}: {}", path.display(), e))
         })?;
 
         Ok(cfg)
     }
 
-    pub fn save(&self) -> Result<(), ConetsError> {
+    pub fn save(&self) -> Result<(), CunetsError> {
         self.save_to(&Self::default_config_path())
     }
 
-    pub fn save_to(&self, path: &Path) -> Result<(), ConetsError> {
+    pub fn save_to(&self, path: &Path) -> Result<(), CunetsError> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(|e| {
-                ConetsError::ConfigError(format!(
+                CunetsError::ConfigError(format!(
                     "Failed to create config directory {}: {}",
                     parent.display(),
                     e
@@ -229,10 +204,10 @@ impl Config {
         };
 
         let json = serde_json::to_string_pretty(&to_save)
-            .map_err(|e| ConetsError::ConfigError(format!("Serialization error: {}", e)))?;
+            .map_err(|e| CunetsError::ConfigError(format!("Serialization error: {}", e)))?;
 
         fs::write(path, json).map_err(|e| {
-            ConetsError::ConfigError(format!(
+            CunetsError::ConfigError(format!(
                 "Failed to write config file {}: {}",
                 path.display(),
                 e
@@ -253,14 +228,14 @@ impl Config {
         path: &Path,
         provider: &str,
         key: String,
-    ) -> Result<(), ConetsError> {
+    ) -> Result<(), CunetsError> {
         match provider.to_lowercase().as_str() {
             "gemini" => self.gemini_api_key = Some(key),
             "openai" | "chatgpt" => self.openai_api_key = Some(key),
             "openrouter" => self.openrouter_api_key = Some(key),
             "mistral" => self.mistral_api_key = Some(key),
             _ => {
-                return Err(ConetsError::ConfigError(format!(
+                return Err(CunetsError::ConfigError(format!(
                     "Unsupported provider: {}. Supported providers are gemini, openai, openrouter, mistral",
                     provider
                 )))
@@ -269,7 +244,7 @@ impl Config {
         self.save_to(path)
     }
 
-    pub fn set_key(&mut self, provider: &str, key: String) -> Result<(), ConetsError> {
+    pub fn set_key(&mut self, provider: &str, key: String) -> Result<(), CunetsError> {
         self.set_key_to(&Self::default_config_path(), provider, key)
     }
 }

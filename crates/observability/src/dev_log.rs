@@ -175,8 +175,6 @@ impl DevLogger {
     fn dev_log_path() -> PathBuf {
         let dir = if Path::new(".cunets").exists() {
             Path::new(".cunets")
-        } else if Path::new(".conets").exists() {
-            Path::new(".conets")
         } else {
             let _ = std::fs::create_dir_all(".cunets");
             Path::new(".cunets")

@@ -9,7 +9,7 @@ name = "cunets"
 path = "src/main.rs"
 
 [dependencies]
-conets_core = { path = "../conets_core" }
+cunets_core = { path = "../cunets_core" }
 providers = { path = "../providers" }
 storage = { path = "../storage" }
 graph = { path = "../graph" }

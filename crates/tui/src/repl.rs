@@ -1,6 +1,4 @@
-use std::path::PathBuf;
 use anyhow::Result;
-use conets_core::Config;
 use context::ContextPipeline;
 use crossterm::{
     event::{
@@ -10,6 +8,7 @@ use crossterm::{
     execute,
     terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
 };
+use cunets_core::Config;
 use graph::CodebaseGraph;
 use indexer::Indexer;
 use observability::TokenTracker;
@@ -29,6 +28,7 @@ use ratatui::{
     Frame, Terminal,
 };
 use safety::{PermissionLevel, WorkspaceGuard};
+use std::path::PathBuf;
 use std::{
     collections::VecDeque,
     io,
@@ -327,8 +327,16 @@ impl ReplSession {
         model: String,
         provider: Arc<dyn Provider>,
     ) -> anyhow::Result<Self> {
-        let config_path = conets_core::Config::default_config_path();
-        Self::with_config_path(config, config_path, storage, graph, provider_name, model, provider)
+        let config_path = cunets_core::Config::default_config_path();
+        Self::with_config_path(
+            config,
+            config_path,
+            storage,
+            graph,
+            provider_name,
+            model,
+            provider,
+        )
     }
 
     pub fn with_config_path(
@@ -428,7 +436,7 @@ impl ReplSession {
         })
     }
 
-    pub fn save_config(&self) -> Result<(), conets_core::ConetsError> {
+    pub fn save_config(&self) -> Result<(), cunets_core::CunetsError> {
         self.config.save_to(&self.config_path)
     }
 
@@ -525,7 +533,7 @@ impl ReplSession {
                             }
                         }));
 
-                let cfg = conets_core::config::Config::load();
+                let cfg = cunets_core::config::Config::load();
                 let limits = verification::VerificationLimits {
                     max_repair_rounds: cfg.verification_max_repair_rounds.unwrap_or(3),
                     command_timeout_secs: cfg.verification_timeout_secs.unwrap_or(60),
@@ -3425,8 +3433,8 @@ mod tests {
         let storage = Arc::new(storage::Storage::open(":memory:").unwrap());
         let graph = Arc::new(graph::CodebaseGraph::new(storage.clone()));
         let mut session = ReplSession {
-            config: conets_core::Config::default(),
-            config_path: std::env::temp_dir().join("conets_test_repl_paste.json"),
+            config: cunets_core::Config::default(),
+            config_path: std::env::temp_dir().join("cunets_test_repl_paste.json"),
             storage,
             graph,
             provider_name: "test".to_string(),
@@ -3503,16 +3511,16 @@ mod tests {
 
     #[test]
     fn test_active_worker_provider_sync_on_switch() {
-        std::env::set_var("CONETS_CONFIG_PATH", "/tmp/conets_test_repl_config.json");
+        std::env::set_var("CUNETS_CONFIG_PATH", "/tmp/cunets_test_repl_config.json");
         let storage = Arc::new(storage::Storage::open(":memory:").unwrap());
         let graph = Arc::new(graph::CodebaseGraph::new(storage.clone()));
         let mut session = ReplSession {
-            config: conets_core::Config {
+            config: cunets_core::Config {
                 gemini_api_key: Some("key-gemini".to_string()),
                 openrouter_api_key: Some("key-openrouter".to_string()),
                 ..Default::default()
             },
-            config_path: std::env::temp_dir().join("conets_test_repl_sync.json"),
+            config_path: std::env::temp_dir().join("cunets_test_repl_sync.json"),
             storage,
             graph,
             provider_name: "gemini".to_string(),
@@ -3688,11 +3696,11 @@ mod tests {
     }
     #[test]
     fn test_apply_provider_key_openai() {
-        let test_config_path = std::env::temp_dir().join("conets_test_apply_key_config.json");
+        let test_config_path = std::env::temp_dir().join("cunets_test_apply_key_config.json");
         let storage = Arc::new(storage::Storage::open(":memory:").unwrap());
         let graph = Arc::new(graph::CodebaseGraph::new(storage.clone()));
         let mut session = ReplSession {
-            config: conets_core::Config::default(),
+            config: cunets_core::Config::default(),
             config_path: test_config_path.clone(),
             storage,
             graph,
@@ -3760,11 +3768,11 @@ mod tests {
     }
     #[test]
     fn test_apply_account_login_flow() {
-        let test_config_path = std::env::temp_dir().join("conets_test_account_login_config.json");
+        let test_config_path = std::env::temp_dir().join("cunets_test_account_login_config.json");
         let storage = Arc::new(storage::Storage::open(":memory:").unwrap());
         let graph = Arc::new(graph::CodebaseGraph::new(storage.clone()));
         let mut session = ReplSession {
-            config: conets_core::Config::default(),
+            config: cunets_core::Config::default(),
             config_path: test_config_path.clone(),
             storage,
             graph,
@@ -3833,11 +3841,11 @@ mod tests {
     }
     #[test]
     fn test_key_persists_across_sessions_and_merges() {
-        let test_config_path = std::env::temp_dir().join("conets_test_key_persists.json");
-        std::env::set_var("CONETS_CONFIG_PATH", &test_config_path);
+        let test_config_path = std::env::temp_dir().join("cunets_test_key_persists.json");
+        std::env::set_var("CUNETS_CONFIG_PATH", &test_config_path);
 
         // Pre-populate with existing mistral key
-        let mut initial_config = conets_core::Config::default();
+        let mut initial_config = cunets_core::Config::default();
         initial_config.mistral_api_key = Some("existing_mistral_key".to_string());
         initial_config.default_provider = Some("mistral".to_string());
         initial_config.save_to(&test_config_path).unwrap();
@@ -3845,13 +3853,15 @@ mod tests {
         let storage = Arc::new(storage::Storage::open(":memory:").unwrap());
         let graph = Arc::new(graph::CodebaseGraph::new(storage.clone()));
         let mut session = ReplSession {
-            config: conets_core::Config::load_from_file(&test_config_path).unwrap(),
+            config: cunets_core::Config::load_from_file(&test_config_path).unwrap(),
             config_path: test_config_path.clone(),
             storage,
             graph,
             provider_name: "mistral".to_string(),
             model: "codestral-latest".to_string(),
-            provider: Arc::new(providers::mistral::MistralProvider::new("existing_mistral_key".to_string())),
+            provider: Arc::new(providers::mistral::MistralProvider::new(
+                "existing_mistral_key".to_string(),
+            )),
             tools: Vec::new(),
             guard: Arc::new(
                 safety::WorkspaceGuard::new(
@@ -3881,7 +3891,9 @@ mod tests {
             provider_modal: None,
             login_modal: None,
             active_worker_provider: Arc::new(RwLock::new(ActiveWorkerProvider {
-                provider: Arc::new(providers::mistral::MistralProvider::new("existing_mistral_key".to_string())),
+                provider: Arc::new(providers::mistral::MistralProvider::new(
+                    "existing_mistral_key".to_string(),
+                )),
                 provider_name: "mistral".to_string(),
                 model: "codestral-latest".to_string(),
             })),
@@ -3897,7 +3909,7 @@ mod tests {
         assert_eq!(session.model, "anthropic/claude-sonnet-5.5");
 
         // Simulate next session starting up from scratch
-        let next_session_config = conets_core::Config::load_from_file(&test_config_path).unwrap();
+        let next_session_config = cunets_core::Config::load_from_file(&test_config_path).unwrap();
         // 1. The new key is persisted
         assert_eq!(
             next_session_config.openrouter_api_key.as_deref(),

@@ -1,4 +1,4 @@
-use conets_core::errors::ConetsError;
+use cunets_core::errors::CunetsError;
 use serde_json::Value;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -24,7 +24,7 @@ impl ProgressController {
         }
     }
 
-    pub fn record(&mut self, name: &str, args: &Value, result: &Value) -> Result<(), ConetsError> {
+    pub fn record(&mut self, name: &str, args: &Value, result: &Value) -> Result<(), CunetsError> {
         let record = ToolRecord {
             name: name.to_string(),
             args_hash: args.to_string(),
@@ -42,7 +42,7 @@ impl ProgressController {
         }
 
         if consecutive_count >= self.max_repeated.saturating_sub(1) {
-            return Err(ConetsError::ToolError(format!(
+            return Err(CunetsError::ToolError(format!(
                 "Loop detected: tool '{}' was invoked {} consecutive times with identical arguments and returned identical results. Execution aborted to prevent unproductive looping.",
                 name,
                 consecutive_count + 1

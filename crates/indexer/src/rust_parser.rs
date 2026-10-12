@@ -162,7 +162,7 @@ fn is_valid_function_call(token: &str) -> bool {
         return false;
     }
 
-    if token.starts_with("ConetsError::")
+    if token.starts_with("CunetsError::")
         || token.starts_with("CunetsError::")
         || token.starts_with("std::")
         || token.starts_with("core::")

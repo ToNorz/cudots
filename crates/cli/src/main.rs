@@ -1,6 +1,6 @@
 use agent::Agent;
 use clap::{Parser, Subcommand};
-use conets_core::Config;
+use cunets_core::Config;
 use graph::CodebaseGraph;
 use indexer::Indexer;
 use providers::{
@@ -145,8 +145,6 @@ enum ConfigAction {
 fn open_graph() -> anyhow::Result<(Arc<Storage>, Arc<CodebaseGraph>)> {
     let cunets_dir = if Path::new(".cunets").exists() {
         Path::new(".cunets")
-    } else if Path::new(".conets").exists() {
-        Path::new(".conets")
     } else {
         Path::new(".cunets")
     };
@@ -819,10 +817,26 @@ fn resolve_provider_and_model(
 ) -> anyhow::Result<(String, String, Arc<dyn Provider>)> {
     let has_key = |p: &str| -> bool {
         match p.to_lowercase().as_str() {
-            "openai" | "chatgpt" => config.openai_api_key.as_deref().map(|k| !k.trim().is_empty()).unwrap_or(false),
-            "gemini" => config.gemini_api_key.as_deref().map(|k| !k.trim().is_empty() && k != "my_key").unwrap_or(false),
-            "openrouter" => config.openrouter_api_key.as_deref().map(|k| !k.trim().is_empty()).unwrap_or(false),
-            "mistral" => config.mistral_api_key.as_deref().map(|k| !k.trim().is_empty()).unwrap_or(false),
+            "openai" | "chatgpt" => config
+                .openai_api_key
+                .as_deref()
+                .map(|k| !k.trim().is_empty())
+                .unwrap_or(false),
+            "gemini" => config
+                .gemini_api_key
+                .as_deref()
+                .map(|k| !k.trim().is_empty() && k != "my_key")
+                .unwrap_or(false),
+            "openrouter" => config
+                .openrouter_api_key
+                .as_deref()
+                .map(|k| !k.trim().is_empty())
+                .unwrap_or(false),
+            "mistral" => config
+                .mistral_api_key
+                .as_deref()
+                .map(|k| !k.trim().is_empty())
+                .unwrap_or(false),
             _ => false,
         }
     };
@@ -1021,7 +1035,7 @@ async fn run_agent(
         }));
 
     let guard = Arc::new(WorkspaceGuard::new(".", PermissionLevel::FullAutonomy)?);
-    let cfg = conets_core::config::Config::load();
+    let cfg = cunets_core::config::Config::load();
     let limits = verification::VerificationLimits {
         max_repair_rounds: cfg.verification_max_repair_rounds.unwrap_or(3),
         command_timeout_secs: cfg.verification_timeout_secs.unwrap_or(60),

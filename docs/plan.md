@@ -1,4 +1,4 @@
-# Conets Implementation Plan
+# Cunets Implementation Plan
 
 ## Phased Task List
 
@@ -17,7 +17,7 @@
 - **Goal**: Full support for Gemini, OpenRouter, and Mistral adapters.
 - **Acceptance Criteria**:
   - [x] All three adapters (Gemini, OpenRouter, Mistral) implement the unified `Provider` trait.
-  - [x] Capability detection and status inspection (`conets providers` command).
+  - [x] Capability detection and status inspection (`cunets providers` command).
   - [x] Native tool-call continuation formatting for both Gemini and OpenAI/Mistral-compatible interfaces.
   - [x] Token usage reporting and provider error handling.
   - [x] Contract tests pass for each adapter with verified fixtures.
@@ -26,12 +26,12 @@
 
 - **Goal**: Build the repository index and SQLite graph store.
 - **Acceptance Criteria**:
-  - [x] Secure local configuration workflow for API keys (`conets config set-key` and interactive fallback prompt).
+  - [x] Secure local configuration workflow for API keys (`cunets config set-key` and interactive fallback prompt).
   - [x] SQLite schema for nodes, edges, and file content hashes (`crates/storage`).
   - [x] File scanning, language-aware AST/symbol parsing, and incremental re-indexing (`crates/indexer`).
   - [x] Shared queryable codebase graph (`crates/graph`).
   - [x] Typed discovery & graph navigation tools (`crates/tools`).
-  - [x] CLI commands (`conets index`, `conets graph`, `conets search`, `conets inspect`).
+  - [x] CLI commands (`cunets index`, `cunets graph`, `cunets search`, `cunets inspect`).
 
 ### Phase 4: Context engine (COMPLETED)
 
@@ -56,9 +56,9 @@
 
 - **Goal**: Provide interfaces for human graph exploration.
 - **Acceptance Criteria**:
-  - [x] CLI `graph` command visualizes relationships (`conets graph overview`, `callers`, `callees`, `expand`).
-  - [x] Change-impact analysis (`conets graph impact <target>`, `analyze_impact` tool).
-  - [x] Graph export functions correctly in JSON and GraphViz DOT format (`conets graph export --format dot|json`).
+  - [x] CLI `graph` command visualizes relationships (`cunets graph overview`, `callers`, `callees`, `expand`).
+  - [x] Change-impact analysis (`cunets graph impact <target>`, `analyze_impact` tool).
+  - [x] Graph export functions correctly in JSON and GraphViz DOT format (`cunets graph export --format dot|json`).
 
 ### Phase 7: Optimization and Observability (COMPLETED)
 
@@ -74,4 +74,4 @@
 - **Acceptance Criteria**:
   - [x] Claude-style inline interactive REPL (`crates/tui/src/repl.rs`) with live spinners, session banner, and turn statistics badges.
   - [x] Interactive slash commands: `/help`, `/graph`, `/impact`, `/callers`, `/callees`, `/index`, `/model`, `/provider`, `/stats`, `/dashboard`, `/clear`, `/exit`.
-  - [x] Full-screen Ratatui split-view dashboard (`conets dashboard` in `crates/tui/src/dashboard.rs`) for browsing codebase graph nodes, inspect callers/callees, and impact analysis with keyboard navigation.
+  - [x] Full-screen Ratatui split-view dashboard (`cunets dashboard` in `crates/tui/src/dashboard.rs`) for browsing codebase graph nodes, inspect callers/callees, and impact analysis with keyboard navigation.

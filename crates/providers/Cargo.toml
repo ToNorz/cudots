@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-conets_core = { path = "../conets_core" }
+cunets_core = { path = "../cunets_core" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 async-trait = { workspace = true }

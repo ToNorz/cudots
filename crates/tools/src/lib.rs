@@ -1,5 +1,5 @@
 use async_trait::async_trait;
-use conets_core::errors::ConetsError;
+use cunets_core::errors::CunetsError;
 use graph::CodebaseGraph;
 use providers::ToolDefinition;
 use safety::WorkspaceGuard;
@@ -22,7 +22,7 @@ pub struct ToolContext {
 pub trait Tool: Send + Sync {
     fn name(&self) -> &'static str;
     fn definition(&self) -> ToolDefinition;
-    async fn execute(&self, args: Value, context: &ToolContext) -> Result<Value, ConetsError>;
+    async fn execute(&self, args: Value, context: &ToolContext) -> Result<Value, CunetsError>;
 }
 
 // 1. ListFilesTool
@@ -50,7 +50,7 @@ impl Tool for ListFilesTool {
         }
     }
 
-    async fn execute(&self, args: Value, context: &ToolContext) -> Result<Value, ConetsError> {
+    async fn execute(&self, args: Value, context: &ToolContext) -> Result<Value, CunetsError> {
         let path = args.get("path").and_then(|v| v.as_str()).unwrap_or(".");
         let full_path = if let Some(guard) = &context.guard {
             guard.validate_path(path)?
@@ -61,12 +61,12 @@ impl Tool for ListFilesTool {
         let mut files = Vec::new();
         let mut entries = tokio::fs::read_dir(full_path)
             .await
-            .map_err(|e| ConetsError::ToolError(e.to_string()))?;
+            .map_err(|e| CunetsError::ToolError(e.to_string()))?;
 
         while let Some(entry) = entries
             .next_entry()
             .await
-            .map_err(|e| ConetsError::ToolError(e.to_string()))?
+            .map_err(|e| CunetsError::ToolError(e.to_string()))?
         {
             if let Ok(name) = entry.file_name().into_string() {
                 files.push(name);
@@ -103,14 +103,14 @@ impl Tool for ReadFileTool {
         }
     }
 
-    async fn execute(&self, args: Value, context: &ToolContext) -> Result<Value, ConetsError> {
+    async fn execute(&self, args: Value, context: &ToolContext) -> Result<Value, CunetsError> {
         let rel_path = args
             .get("path")
             .or_else(|| args.get("file_path"))
             .or_else(|| args.get("filepath"))
             .and_then(|v| v.as_str())
             .ok_or_else(|| {
-                ConetsError::ToolError("Missing required parameter 'path'".to_string())
+                CunetsError::ToolError("Missing required parameter 'path'".to_string())
             })?;
 
         let full_path = if let Some(guard) = &context.guard {
@@ -120,7 +120,7 @@ impl Tool for ReadFileTool {
         };
 
         let content = fs::read_to_string(&full_path)
-            .map_err(|e| ConetsError::ToolError(format!("Failed to read {}: {}", rel_path, e)))?;
+            .map_err(|e| CunetsError::ToolError(format!("Failed to read {}: {}", rel_path, e)))?;
 
         let lines: Vec<&str> = content.lines().collect();
         let total_lines = lines.len();
@@ -175,9 +175,9 @@ impl Tool for SearchCodeTool {
         }
     }
 
-    async fn execute(&self, args: Value, context: &ToolContext) -> Result<Value, ConetsError> {
+    async fn execute(&self, args: Value, context: &ToolContext) -> Result<Value, CunetsError> {
         let query = args.get("query").and_then(|v| v.as_str()).ok_or_else(|| {
-            ConetsError::ToolError("Missing required parameter 'query'".to_string())
+            CunetsError::ToolError("Missing required parameter 'query'".to_string())
         })?;
 
         let max_results = args
@@ -196,7 +196,6 @@ impl Tool for SearchCodeTool {
                     && name != ".git"
                     && name != "node_modules"
                     && !name.starts_with(".cunets")
-                    && !name.starts_with(".conets")
             })
             .filter_map(|e| e.ok())
         {
@@ -272,20 +271,20 @@ impl Tool for CreateFileTool {
         }
     }
 
-    async fn execute(&self, args: Value, context: &ToolContext) -> Result<Value, ConetsError> {
+    async fn execute(&self, args: Value, context: &ToolContext) -> Result<Value, CunetsError> {
         let rel_path = args
             .get("path")
             .or_else(|| args.get("file_path"))
             .or_else(|| args.get("filepath"))
             .and_then(|v| v.as_str())
             .ok_or_else(|| {
-                ConetsError::ToolError("Missing required parameter 'path'".to_string())
+                CunetsError::ToolError("Missing required parameter 'path'".to_string())
             })?;
         let content = args
             .get("content")
             .and_then(|v| v.as_str())
             .ok_or_else(|| {
-                ConetsError::ToolError("Missing required parameter 'content'".to_string())
+                CunetsError::ToolError("Missing required parameter 'content'".to_string())
             })?;
 
         let full_path = if let Some(guard) = &context.guard {
@@ -297,12 +296,12 @@ impl Tool for CreateFileTool {
 
         if let Some(parent) = full_path.parent() {
             fs::create_dir_all(parent).map_err(|e| {
-                ConetsError::ToolError(format!("Failed to create directories: {}", e))
+                CunetsError::ToolError(format!("Failed to create directories: {}", e))
             })?;
         }
 
         fs::write(&full_path, content).map_err(|e| {
-            ConetsError::ToolError(format!("Failed to write file {}: {}", rel_path, e))
+            CunetsError::ToolError(format!("Failed to write file {}: {}", rel_path, e))
         })?;
 
         if let Some(verifier) = &context.verifier {
@@ -342,20 +341,20 @@ impl Tool for EditFileTool {
         }
     }
 
-    async fn execute(&self, args: Value, context: &ToolContext) -> Result<Value, ConetsError> {
+    async fn execute(&self, args: Value, context: &ToolContext) -> Result<Value, CunetsError> {
         let rel_path = args
             .get("path")
             .or_else(|| args.get("file_path"))
             .or_else(|| args.get("filepath"))
             .and_then(|v| v.as_str())
             .ok_or_else(|| {
-                ConetsError::ToolError("Missing required parameter 'path'".to_string())
+                CunetsError::ToolError("Missing required parameter 'path'".to_string())
             })?;
         let content = args
             .get("content")
             .and_then(|v| v.as_str())
             .ok_or_else(|| {
-                ConetsError::ToolError("Missing required parameter 'content'".to_string())
+                CunetsError::ToolError("Missing required parameter 'content'".to_string())
             })?;
 
         let full_path = if let Some(guard) = &context.guard {
@@ -366,14 +365,14 @@ impl Tool for EditFileTool {
         };
 
         if !full_path.exists() {
-            return Err(ConetsError::ToolError(format!(
+            return Err(CunetsError::ToolError(format!(
                 "File '{}' does not exist. Use 'create_file' to create new files.",
                 rel_path
             )));
         }
 
         fs::write(&full_path, content).map_err(|e| {
-            ConetsError::ToolError(format!("Failed to overwrite {}: {}", rel_path, e))
+            CunetsError::ToolError(format!("Failed to overwrite {}: {}", rel_path, e))
         })?;
 
         if let Some(verifier) = &context.verifier {
@@ -414,23 +413,23 @@ impl Tool for ApplyPatchTool {
         }
     }
 
-    async fn execute(&self, args: Value, context: &ToolContext) -> Result<Value, ConetsError> {
+    async fn execute(&self, args: Value, context: &ToolContext) -> Result<Value, CunetsError> {
         let rel_path = args
             .get("path")
             .or_else(|| args.get("file_path"))
             .or_else(|| args.get("filepath"))
             .and_then(|v| v.as_str())
             .ok_or_else(|| {
-                ConetsError::ToolError("Missing required parameter 'path'".to_string())
+                CunetsError::ToolError("Missing required parameter 'path'".to_string())
             })?;
         let search = args.get("search").and_then(|v| v.as_str()).ok_or_else(|| {
-            ConetsError::ToolError("Missing required parameter 'search'".to_string())
+            CunetsError::ToolError("Missing required parameter 'search'".to_string())
         })?;
         let replace = args
             .get("replace")
             .and_then(|v| v.as_str())
             .ok_or_else(|| {
-                ConetsError::ToolError("Missing required parameter 'replace'".to_string())
+                CunetsError::ToolError("Missing required parameter 'replace'".to_string())
             })?;
 
         let full_path = if let Some(guard) = &context.guard {
@@ -441,10 +440,10 @@ impl Tool for ApplyPatchTool {
         };
 
         let current_content = fs::read_to_string(&full_path)
-            .map_err(|e| ConetsError::ToolError(format!("Failed to read {}: {}", rel_path, e)))?;
+            .map_err(|e| CunetsError::ToolError(format!("Failed to read {}: {}", rel_path, e)))?;
 
         if !current_content.contains(search) {
-            return Err(ConetsError::ToolError(format!(
+            return Err(CunetsError::ToolError(format!(
                 "Patch failed: exact search block not found in {}",
                 rel_path
             )));
@@ -452,7 +451,7 @@ impl Tool for ApplyPatchTool {
 
         let updated_content = current_content.replacen(search, replace, 1);
         fs::write(&full_path, updated_content).map_err(|e| {
-            ConetsError::ToolError(format!("Failed to write patched file {}: {}", rel_path, e))
+            CunetsError::ToolError(format!("Failed to write patched file {}: {}", rel_path, e))
         })?;
 
         if let Some(verifier) = &context.verifier {
@@ -490,7 +489,7 @@ impl Tool for RunTestsTool {
         }
     }
 
-    async fn execute(&self, args: Value, context: &ToolContext) -> Result<Value, ConetsError> {
+    async fn execute(&self, args: Value, context: &ToolContext) -> Result<Value, CunetsError> {
         let filter = args.get("filter").and_then(|v| v.as_str());
         let workspace_path = Path::new(&context.workspace_dir);
         let output = Verifier::run_tests(workspace_path, filter).await?;
@@ -529,7 +528,7 @@ impl Tool for BashTool {
         }
     }
 
-    async fn execute(&self, args: Value, context: &ToolContext) -> Result<Value, ConetsError> {
+    async fn execute(&self, args: Value, context: &ToolContext) -> Result<Value, CunetsError> {
         let exec = ExecuteCommandTool;
         exec.execute(args, context).await
     }
@@ -552,7 +551,7 @@ impl Tool for RunBuildTool {
         }
     }
 
-    async fn execute(&self, _args: Value, context: &ToolContext) -> Result<Value, ConetsError> {
+    async fn execute(&self, _args: Value, context: &ToolContext) -> Result<Value, CunetsError> {
         let workspace_path = Path::new(&context.workspace_dir);
         let output = Verifier::run_build(workspace_path).await?;
 
@@ -578,7 +577,7 @@ impl Tool for InspectGitStatusTool {
         }
     }
 
-    async fn execute(&self, _args: Value, context: &ToolContext) -> Result<Value, ConetsError> {
+    async fn execute(&self, _args: Value, context: &ToolContext) -> Result<Value, CunetsError> {
         let workspace_path = Path::new(&context.workspace_dir);
         let output = Verifier::git_status(workspace_path).await?;
 
@@ -608,7 +607,7 @@ impl Tool for InspectDiffTool {
         }
     }
 
-    async fn execute(&self, args: Value, context: &ToolContext) -> Result<Value, ConetsError> {
+    async fn execute(&self, args: Value, context: &ToolContext) -> Result<Value, CunetsError> {
         let file_path = args.get("path").and_then(|v| v.as_str());
         let workspace_path = Path::new(&context.workspace_dir);
         let output = Verifier::git_diff(workspace_path, file_path).await?;
@@ -653,7 +652,7 @@ impl Tool for GitCommitTool {
         }
     }
 
-    async fn execute(&self, args: Value, context: &ToolContext) -> Result<Value, ConetsError> {
+    async fn execute(&self, args: Value, context: &ToolContext) -> Result<Value, CunetsError> {
         if let Some(guard) = &context.guard {
             guard.check_write_permission("git_commit")?;
         }
@@ -664,7 +663,7 @@ impl Tool for GitCommitTool {
             .or_else(|| args.get("commit_message"))
             .and_then(|v| v.as_str())
             .ok_or_else(|| {
-                ConetsError::ToolError("Missing required parameter 'message'".to_string())
+                CunetsError::ToolError("Missing required parameter 'message'".to_string())
             })?;
 
         let files: Option<Vec<String>> = args.get("files").and_then(|v| {
@@ -719,7 +718,7 @@ impl Tool for GitLogTool {
         }
     }
 
-    async fn execute(&self, args: Value, context: &ToolContext) -> Result<Value, ConetsError> {
+    async fn execute(&self, args: Value, context: &ToolContext) -> Result<Value, CunetsError> {
         let max_count = args.get("max_count").and_then(|v| v.as_u64()).unwrap_or(10) as usize;
 
         let workspace_path = Path::new(&context.workspace_dir);
@@ -759,7 +758,7 @@ impl Tool for ExecuteCommandTool {
         }
     }
 
-    async fn execute(&self, args: Value, context: &ToolContext) -> Result<Value, ConetsError> {
+    async fn execute(&self, args: Value, context: &ToolContext) -> Result<Value, CunetsError> {
         if let Some(guard) = &context.guard {
             guard.check_write_permission("execute_command")?;
         }
@@ -770,7 +769,7 @@ impl Tool for ExecuteCommandTool {
             .or_else(|| args.get("input"))
             .and_then(|v| v.as_str())
             .ok_or_else(|| {
-                ConetsError::ToolError("Missing required parameter 'command'".to_string())
+                CunetsError::ToolError("Missing required parameter 'command'".to_string())
             })?;
 
         let timeout_secs = args
@@ -804,9 +803,9 @@ impl Tool for GetProjectOverviewTool {
         }
     }
 
-    async fn execute(&self, _args: Value, context: &ToolContext) -> Result<Value, ConetsError> {
+    async fn execute(&self, _args: Value, context: &ToolContext) -> Result<Value, CunetsError> {
         let graph = context.graph.as_ref().ok_or_else(|| {
-            ConetsError::ToolError("Graph store not available in context".to_string())
+            CunetsError::ToolError("Graph store not available in context".to_string())
         })?;
 
         let overview = graph.get_project_overview()?;
@@ -838,13 +837,13 @@ impl Tool for FindSymbolTool {
         }
     }
 
-    async fn execute(&self, args: Value, context: &ToolContext) -> Result<Value, ConetsError> {
+    async fn execute(&self, args: Value, context: &ToolContext) -> Result<Value, CunetsError> {
         let name = args.get("name").and_then(|v| v.as_str()).ok_or_else(|| {
-            ConetsError::ToolError("Missing required parameter 'name'".to_string())
+            CunetsError::ToolError("Missing required parameter 'name'".to_string())
         })?;
 
         let graph = context.graph.as_ref().ok_or_else(|| {
-            ConetsError::ToolError("Graph store not available in context".to_string())
+            CunetsError::ToolError("Graph store not available in context".to_string())
         })?;
 
         let symbols = graph.find_symbol(name)?;
@@ -879,16 +878,16 @@ impl Tool for GetCallersTool {
         }
     }
 
-    async fn execute(&self, args: Value, context: &ToolContext) -> Result<Value, ConetsError> {
+    async fn execute(&self, args: Value, context: &ToolContext) -> Result<Value, CunetsError> {
         let symbol_id = args
             .get("symbol_id")
             .and_then(|v| v.as_str())
             .ok_or_else(|| {
-                ConetsError::ToolError("Missing required parameter 'symbol_id'".to_string())
+                CunetsError::ToolError("Missing required parameter 'symbol_id'".to_string())
             })?;
 
         let graph = context.graph.as_ref().ok_or_else(|| {
-            ConetsError::ToolError("Graph store not available in context".to_string())
+            CunetsError::ToolError("Graph store not available in context".to_string())
         })?;
 
         let callers = graph.get_callers(symbol_id)?;
@@ -923,16 +922,16 @@ impl Tool for GetCalleesTool {
         }
     }
 
-    async fn execute(&self, args: Value, context: &ToolContext) -> Result<Value, ConetsError> {
+    async fn execute(&self, args: Value, context: &ToolContext) -> Result<Value, CunetsError> {
         let symbol_id = args
             .get("symbol_id")
             .and_then(|v| v.as_str())
             .ok_or_else(|| {
-                ConetsError::ToolError("Missing required parameter 'symbol_id'".to_string())
+                CunetsError::ToolError("Missing required parameter 'symbol_id'".to_string())
             })?;
 
         let graph = context.graph.as_ref().ok_or_else(|| {
-            ConetsError::ToolError("Graph store not available in context".to_string())
+            CunetsError::ToolError("Graph store not available in context".to_string())
         })?;
 
         let callees = graph.get_callees(symbol_id)?;
@@ -969,19 +968,19 @@ impl Tool for ExpandGraphTool {
         }
     }
 
-    async fn execute(&self, args: Value, context: &ToolContext) -> Result<Value, ConetsError> {
+    async fn execute(&self, args: Value, context: &ToolContext) -> Result<Value, CunetsError> {
         let node_id = args
             .get("node_id")
             .and_then(|v| v.as_str())
             .ok_or_else(|| {
-                ConetsError::ToolError("Missing required parameter 'node_id'".to_string())
+                CunetsError::ToolError("Missing required parameter 'node_id'".to_string())
             })?;
 
         let depth = args.get("depth").and_then(|v| v.as_u64()).unwrap_or(2) as usize;
         let max_nodes = args.get("max_nodes").and_then(|v| v.as_u64()).unwrap_or(20) as usize;
 
         let graph = context.graph.as_ref().ok_or_else(|| {
-            ConetsError::ToolError("Graph store not available in context".to_string())
+            CunetsError::ToolError("Graph store not available in context".to_string())
         })?;
 
         let neighborhood = graph.expand_neighborhood(node_id, depth, max_nodes)?;
@@ -1013,15 +1012,15 @@ impl Tool for AnalyzeImpactTool {
         }
     }
 
-    async fn execute(&self, args: Value, context: &ToolContext) -> Result<Value, ConetsError> {
+    async fn execute(&self, args: Value, context: &ToolContext) -> Result<Value, CunetsError> {
         let target = args.get("target").and_then(|v| v.as_str()).ok_or_else(|| {
-            ConetsError::ToolError("Missing required parameter 'target'".to_string())
+            CunetsError::ToolError("Missing required parameter 'target'".to_string())
         })?;
 
         let depth = args.get("depth").and_then(|v| v.as_u64()).unwrap_or(2) as usize;
 
         let graph = context.graph.as_ref().ok_or_else(|| {
-            ConetsError::ToolError("Graph store not available in context".to_string())
+            CunetsError::ToolError("Graph store not available in context".to_string())
         })?;
 
         let impacted = graph.get_impacted_nodes(target, depth)?;
@@ -1058,12 +1057,12 @@ impl Tool for IndexWorkspaceTool {
         }
     }
 
-    async fn execute(&self, args: Value, context: &ToolContext) -> Result<Value, ConetsError> {
+    async fn execute(&self, args: Value, context: &ToolContext) -> Result<Value, CunetsError> {
         let storage = context.storage.as_ref().ok_or_else(|| {
-            ConetsError::ToolError("Storage connection not available in context".to_string())
+            CunetsError::ToolError("Storage connection not available in context".to_string())
         })?;
         let graph = context.graph.as_ref().ok_or_else(|| {
-            ConetsError::ToolError("Graph store not available in context".to_string())
+            CunetsError::ToolError("Graph store not available in context".to_string())
         })?;
 
         let rel_path = args.get("path").and_then(|v| v.as_str()).unwrap_or(".");
@@ -1114,7 +1113,7 @@ impl Tool for VerifyCodeTool {
         }
     }
 
-    async fn execute(&self, args: Value, context: &ToolContext) -> Result<Value, ConetsError> {
+    async fn execute(&self, args: Value, context: &ToolContext) -> Result<Value, CunetsError> {
         let stage_str = args.get("stage").and_then(|v| v.as_str()).unwrap_or("all");
         let stage_filter = match stage_str {
             "format" => Some(verification::CheckStage::Format),
@@ -1279,7 +1278,7 @@ mod tests {
                 serde_json::json!({
                     "path": "hello.txt",
                     "search": "world",
-                    "replace": "Conets"
+                    "replace": "Cunets"
                 }),
                 &context,
             )
@@ -1293,7 +1292,7 @@ mod tests {
             .execute(serde_json::json!({ "path": "hello.txt" }), &context)
             .await
             .unwrap();
-        assert_eq!(content_res["content"], "Hello Conets!");
+        assert_eq!(content_res["content"], "Hello Cunets!");
     }
 
     #[tokio::test]

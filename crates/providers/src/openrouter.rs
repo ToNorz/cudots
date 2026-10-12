@@ -3,7 +3,7 @@ use crate::{
     ProviderCapabilities, Role, ToolCall, UsageMetrics,
 };
 use async_trait::async_trait;
-use conets_core::errors::ConetsError;
+use cunets_core::errors::CunetsError;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 
@@ -193,9 +193,9 @@ pub fn convert_messages_to_chat_messages(messages: Vec<Message>) -> Vec<ChatMess
 pub fn parse_chat_response(
     data: ChatResponse,
     default_id: &str,
-) -> Result<CompletionResponse, ConetsError> {
+) -> Result<CompletionResponse, CunetsError> {
     if let Some(err) = data.error {
-        return Err(ConetsError::ProviderError(format!(
+        return Err(CunetsError::ProviderError(format!(
             "API error: {}",
             err.message
         )));
@@ -204,7 +204,7 @@ pub fn parse_chat_response(
     let mut choices = data.choices.unwrap_or_default();
     let choice = choices
         .pop()
-        .ok_or_else(|| ConetsError::ProviderError("No choices returned in response".to_string()))?;
+        .ok_or_else(|| CunetsError::ProviderError("No choices returned in response".to_string()))?;
 
     let mut tool_calls = Vec::new();
     if let Some(tcs) = choice.message.tool_calls {
@@ -290,7 +290,7 @@ impl Provider for OpenRouterProvider {
     async fn complete(
         &self,
         request: CompletionRequest,
-    ) -> Result<CompletionResponse, ConetsError> {
+    ) -> Result<CompletionResponse, CunetsError> {
         let messages = convert_messages_to_chat_messages(request.messages);
         let tools = if request.tools.is_empty() {
             None
@@ -330,12 +330,12 @@ impl Provider for OpenRouterProvider {
             .client
             .post(&self.base_url)
             .header("Authorization", format!("Bearer {}", self.api_key))
-            .header("HTTP-Referer", "https://github.com/norz/conets")
-            .header("X-Title", "Conets Coding Agent")
+            .header("HTTP-Referer", "https://github.com/norz/cunets")
+            .header("X-Title", "Cunets Coding Agent")
             .json(&req_body)
             .send()
             .await
-            .map_err(|e| ConetsError::ProviderError(e.to_string()))?;
+            .map_err(|e| CunetsError::ProviderError(e.to_string()))?;
 
         if !res.status().is_success() {
             let status = res.status();
@@ -348,7 +348,7 @@ impl Provider for OpenRouterProvider {
                         .and_then(|m| m.as_str().map(|s| s.to_string()))
                 })
                 .unwrap_or_else(|| text.clone());
-            return Err(ConetsError::ProviderError(format!(
+            return Err(CunetsError::ProviderError(format!(
                 "OpenRouter API error ({}): {}",
                 status, parsed_msg
             )));
@@ -357,13 +357,13 @@ impl Provider for OpenRouterProvider {
         let data: ChatResponse = res
             .json()
             .await
-            .map_err(|e| ConetsError::ProviderError(e.to_string()))?;
+            .map_err(|e| CunetsError::ProviderError(e.to_string()))?;
 
         let fallback_id = format!("gen-{}", uuid::Uuid::new_v4());
         parse_chat_response(data, &fallback_id)
     }
 
-    async fn list_models(&self) -> Result<Vec<ModelInfo>, ConetsError> {
+    async fn list_models(&self) -> Result<Vec<ModelInfo>, CunetsError> {
         let url = "https://openrouter.ai/api/v1/models";
         let res = self
             .client
@@ -371,11 +371,11 @@ impl Provider for OpenRouterProvider {
             .header("Authorization", format!("Bearer {}", self.api_key))
             .send()
             .await
-            .map_err(|e| ConetsError::ProviderError(e.to_string()))?;
+            .map_err(|e| CunetsError::ProviderError(e.to_string()))?;
 
         if !res.status().is_success() {
             let text = res.text().await.unwrap_or_default();
-            return Err(ConetsError::ProviderError(format!(
+            return Err(CunetsError::ProviderError(format!(
                 "OpenRouter ListModels error: {}",
                 text
             )));
@@ -384,7 +384,7 @@ impl Provider for OpenRouterProvider {
         let data: OpenRouterModelsResp = res
             .json()
             .await
-            .map_err(|e| ConetsError::ProviderError(e.to_string()))?;
+            .map_err(|e| CunetsError::ProviderError(e.to_string()))?;
 
         let mut out = Vec::new();
         for m in data.data.unwrap_or_default() {

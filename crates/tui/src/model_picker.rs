@@ -1,10 +1,10 @@
 use anyhow::Result;
-use conets_core::Config;
 use crossterm::{
     event::{self, Event, KeyCode, KeyModifiers},
     execute,
     terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
 };
+use cunets_core::Config;
 use ratatui::{
     backend::CrosstermBackend,
     layout::Rect,

@@ -1,4 +1,4 @@
-use conets_core::errors::ConetsError;
+use cunets_core::errors::CunetsError;
 use graph::CodebaseGraph;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -207,7 +207,7 @@ impl ContextPipeline {
             .collect()
     }
 
-    pub fn retrieve(&self, query: &str, budget: usize) -> Result<AssembledContext, ConetsError> {
+    pub fn retrieve(&self, query: &str, budget: usize) -> Result<AssembledContext, CunetsError> {
         if Self::is_greeting(query) {
             return Ok(AssembledContext {
                 items: vec![],
@@ -311,7 +311,7 @@ impl ContextPipeline {
                             || name == "node_modules"
                             || name == "dist"
                             || name == "build"
-                            || name == ".conets"
+                            || name == ".cunets"
                             || name == ".git"
                         {
                             return false;
@@ -424,10 +424,10 @@ impl ContextPipeline {
         rel_path: &str,
         start_line: usize,
         end_line: usize,
-    ) -> Result<String, ConetsError> {
+    ) -> Result<String, CunetsError> {
         let full_path = Path::new(&self.workspace_dir).join(rel_path);
         let content = fs::read_to_string(&full_path)
-            .map_err(|e| ConetsError::ToolError(format!("Failed to read {}: {}", rel_path, e)))?;
+            .map_err(|e| CunetsError::ToolError(format!("Failed to read {}: {}", rel_path, e)))?;
 
         let lines: Vec<&str> = content.lines().collect();
         let total = lines.len();

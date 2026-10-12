@@ -1,4 +1,4 @@
-use conets_core::errors::ConetsError;
+use cunets_core::errors::CunetsError;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
@@ -192,7 +192,7 @@ impl CodebaseGraph {
         Self { storage }
     }
 
-    pub fn insert_node(&self, node: Node) -> Result<(), ConetsError> {
+    pub fn insert_node(&self, node: Node) -> Result<(), CunetsError> {
         let meta_str = node.metadata.map(|m| m.to_string());
         let db_node = DbNode {
             id: node.id,
@@ -206,7 +206,7 @@ impl CodebaseGraph {
         self.storage.insert_node(&db_node)
     }
 
-    pub fn insert_edge(&self, edge: Edge) -> Result<(), ConetsError> {
+    pub fn insert_edge(&self, edge: Edge) -> Result<(), CunetsError> {
         let db_edge = DbEdge {
             source_id: edge.source_id,
             target_id: edge.target_id,
@@ -217,7 +217,7 @@ impl CodebaseGraph {
         self.storage.insert_edge(&db_edge)
     }
 
-    pub fn get_project_overview(&self) -> Result<ProjectOverview, ConetsError> {
+    pub fn get_project_overview(&self) -> Result<ProjectOverview, CunetsError> {
         let nodes = self.storage.get_all_nodes(1000)?;
         let total_nodes = nodes.len();
         let mut files = HashSet::new();
@@ -248,27 +248,27 @@ impl CodebaseGraph {
         })
     }
 
-    pub fn find_symbol(&self, name: &str) -> Result<Vec<Node>, ConetsError> {
+    pub fn find_symbol(&self, name: &str) -> Result<Vec<Node>, CunetsError> {
         let db_nodes = self.storage.find_nodes_by_name(name)?;
         Ok(db_nodes.into_iter().map(Node::from).collect())
     }
 
-    pub fn get_node(&self, id: &str) -> Result<Option<Node>, ConetsError> {
+    pub fn get_node(&self, id: &str) -> Result<Option<Node>, CunetsError> {
         let node_opt = self.storage.get_node(id)?;
         Ok(node_opt.map(Node::from))
     }
 
-    pub fn get_all_nodes(&self, limit: usize) -> Result<Vec<Node>, ConetsError> {
+    pub fn get_all_nodes(&self, limit: usize) -> Result<Vec<Node>, CunetsError> {
         let db_nodes = self.storage.get_all_nodes(limit)?;
         Ok(db_nodes.into_iter().map(Node::from).collect())
     }
 
-    pub fn get_all_edges(&self, limit: usize) -> Result<Vec<Edge>, ConetsError> {
+    pub fn get_all_edges(&self, limit: usize) -> Result<Vec<Edge>, CunetsError> {
         let db_edges = self.storage.get_all_edges(limit)?;
         Ok(db_edges.into_iter().map(Edge::from).collect())
     }
 
-    pub fn get_callers(&self, symbol_id: &str) -> Result<Vec<Node>, ConetsError> {
+    pub fn get_callers(&self, symbol_id: &str) -> Result<Vec<Node>, CunetsError> {
         let incoming = self.storage.get_incoming_edges(symbol_id)?;
         let mut callers = Vec::new();
 
@@ -283,7 +283,7 @@ impl CodebaseGraph {
         Ok(callers)
     }
 
-    pub fn get_callees(&self, symbol_id: &str) -> Result<Vec<Node>, ConetsError> {
+    pub fn get_callees(&self, symbol_id: &str) -> Result<Vec<Node>, CunetsError> {
         let outgoing = self.storage.get_outgoing_edges(symbol_id)?;
         let mut callees = Vec::new();
 
@@ -298,7 +298,7 @@ impl CodebaseGraph {
         Ok(callees)
     }
 
-    pub fn get_imports(&self, file_path: &str) -> Result<Vec<Node>, ConetsError> {
+    pub fn get_imports(&self, file_path: &str) -> Result<Vec<Node>, CunetsError> {
         let outgoing = self.storage.get_outgoing_edges(file_path)?;
         let mut imports = Vec::new();
 
@@ -318,9 +318,9 @@ impl CodebaseGraph {
         root_id: &str,
         max_depth: usize,
         max_nodes: usize,
-    ) -> Result<Neighborhood, ConetsError> {
+    ) -> Result<Neighborhood, CunetsError> {
         let root_db = self.storage.get_node(root_id)?.ok_or_else(|| {
-            ConetsError::ConfigError(format!("Root node '{}' not found", root_id))
+            CunetsError::ConfigError(format!("Root node '{}' not found", root_id))
         })?;
         let root = Node::from(root_db);
 
@@ -376,7 +376,7 @@ impl CodebaseGraph {
         &self,
         target_id_or_path: &str,
         max_depth: usize,
-    ) -> Result<Vec<Node>, ConetsError> {
+    ) -> Result<Vec<Node>, CunetsError> {
         let mut seed_nodes = Vec::new();
         if let Some(node) = self.storage.get_node(target_id_or_path)? {
             seed_nodes.push(Node::from(node));
@@ -420,7 +420,7 @@ impl CodebaseGraph {
         Ok(impacted)
     }
 
-    pub fn export_graph_json(&self) -> Result<serde_json::Value, ConetsError> {
+    pub fn export_graph_json(&self) -> Result<serde_json::Value, CunetsError> {
         let nodes = self.get_all_nodes(10000)?;
         let edges = self.get_all_edges(50000)?;
         Ok(serde_json::json!({
@@ -429,7 +429,7 @@ impl CodebaseGraph {
         }))
     }
 
-    pub fn export_graph_dot(&self) -> Result<String, ConetsError> {
+    pub fn export_graph_dot(&self) -> Result<String, CunetsError> {
         let nodes = self.get_all_nodes(5000)?;
         let edges = self.get_all_edges(10000)?;
         let mut dot = String::from("digraph CodebaseGraph {\n  rankdir=LR;\n  node [shape=box, style=rounded, fontname=\"Helvetica\"];\n  edge [fontname=\"Helvetica\", fontsize=10];\n\n");

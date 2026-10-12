@@ -1,6 +1,6 @@
 pub mod rust_parser;
 
-use conets_core::errors::ConetsError;
+use cunets_core::errors::CunetsError;
 use graph::{CodebaseGraph, Edge, Node, NodeKind};
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -86,7 +86,6 @@ impl Indexer {
                     | "Carthage"
                     | ".cargo"
                     | ".cunets"
-                    | ".conets"
                     | "site-packages"
                     | "bower_components"
                     | "third_party"
@@ -141,9 +140,9 @@ impl Indexer {
         false
     }
 
-    pub fn compute_file_hash(path: &Path) -> Result<String, ConetsError> {
+    pub fn compute_file_hash(path: &Path) -> Result<String, CunetsError> {
         let content = fs::read(path).map_err(|e| {
-            ConetsError::ConfigError(format!(
+            CunetsError::ConfigError(format!(
                 "Failed to read file for hashing {}: {}",
                 path.display(),
                 e
@@ -154,7 +153,7 @@ impl Indexer {
         Ok(format!("{:x}", hasher.finalize()))
     }
 
-    pub fn index_workspace(&self, workspace_root: &Path) -> Result<IndexStats, ConetsError> {
+    pub fn index_workspace(&self, workspace_root: &Path) -> Result<IndexStats, CunetsError> {
         let mut stats = IndexStats::default();
 
         let walker = WalkDir::new(workspace_root)
@@ -184,7 +183,6 @@ impl Indexer {
                             | "Carthage"
                             | ".cargo"
                             | ".cunets"
-                            | ".conets"
                             | "dist"
                             | "build"
                             | "out"
@@ -254,7 +252,7 @@ impl Indexer {
         &self,
         full_path: &Path,
         rel_path: &str,
-    ) -> Result<(Vec<Node>, Vec<Edge>), ConetsError> {
+    ) -> Result<(Vec<Node>, Vec<Edge>), CunetsError> {
         let content = match fs::read_to_string(full_path) {
             Ok(c) => c,
             Err(_) => return Ok((Vec::new(), Vec::new())),
