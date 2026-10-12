@@ -1,7 +1,12 @@
 use providers::{
     gemini::{build_gemini_request, parse_gemini_response, GeminiResponse},
+    openai::{
+        convert_messages_to_chat_messages as convert_openai_messages,
+        parse_chat_response as parse_openai_response, ChatResponse as OpenAIChatResponse,
+        OpenAIProvider,
+    },
     openrouter::{convert_messages_to_chat_messages, parse_chat_response, ChatResponse},
-    CompletionRequest, FinishReason, Message, Role, ToolCall, ToolDefinition, ToolResult,
+    CompletionRequest, FinishReason, Message, Provider, Role, ToolCall, ToolDefinition, ToolResult,
 };
 
 #[test]
@@ -59,6 +64,38 @@ fn test_gemini_request_serialization() {
 }
 
 #[test]
+fn test_gemini_response_parsing_text() {
+    let json_fixture = r#"{
+        "candidates": [
+            {
+                "content": {
+                    "role": "model",
+                    "parts": [
+                        { "text": "Hello world!" }
+                    ]
+                },
+                "finishReason": "STOP"
+            }
+        ],
+        "usageMetadata": {
+            "promptTokenCount": 10,
+            "candidatesTokenCount": 5,
+            "totalTokenCount": 15
+        }
+    }"#;
+
+    let resp_data: GeminiResponse = serde_json::from_str(json_fixture).unwrap();
+    let parsed = parse_gemini_response(resp_data, "test-id").unwrap();
+
+    assert_eq!(parsed.id, "test-id");
+    assert_eq!(parsed.finish_reason, FinishReason::Stop);
+    assert_eq!(parsed.content, Some("Hello world!".to_string()));
+    assert!(parsed.tool_calls.is_empty());
+    assert_eq!(parsed.usage.input_tokens, 10);
+    assert_eq!(parsed.usage.output_tokens, 5);
+}
+
+#[test]
 fn test_gemini_response_parsing_tool_call() {
     let json_fixture = r#"{
         "candidates": [
@@ -68,8 +105,8 @@ fn test_gemini_response_parsing_tool_call() {
                     "parts": [
                         {
                             "functionCall": {
-                                "name": "list_files",
-                                "args": { "path": "crates" }
+                                "name": "read_file",
+                                "args": { "path": "src/main.rs" }
                             }
                         }
                     ]
@@ -78,8 +115,9 @@ fn test_gemini_response_parsing_tool_call() {
             }
         ],
         "usageMetadata": {
-            "promptTokenCount": 120,
-            "candidatesTokenCount": 24
+            "promptTokenCount": 20,
+            "candidatesTokenCount": 12,
+            "totalTokenCount": 32
         }
     }"#;
 
@@ -88,45 +126,11 @@ fn test_gemini_response_parsing_tool_call() {
 
     assert_eq!(parsed.finish_reason, FinishReason::ToolCalls);
     assert_eq!(parsed.tool_calls.len(), 1);
-    assert_eq!(parsed.tool_calls[0].name, "list_files");
+    assert_eq!(parsed.tool_calls[0].name, "read_file");
     assert_eq!(
         parsed.tool_calls[0].arguments,
-        serde_json::json!({ "path": "crates" })
+        serde_json::json!({ "path": "src/main.rs" })
     );
-    assert_eq!(parsed.usage.input_tokens, 120);
-    assert_eq!(parsed.usage.output_tokens, 24);
-}
-
-#[test]
-fn test_gemini_response_parsing_text() {
-    let json_fixture = r#"{
-        "candidates": [
-            {
-                "content": {
-                    "role": "model",
-                    "parts": [
-                        { "text": "Files listed successfully." }
-                    ]
-                },
-                "finishReason": "STOP"
-            }
-        ],
-        "usageMetadata": {
-            "promptTokenCount": 150,
-            "candidatesTokenCount": 10
-        }
-    }"#;
-
-    let resp_data: GeminiResponse = serde_json::from_str(json_fixture).unwrap();
-    let parsed = parse_gemini_response(resp_data, "test-id").unwrap();
-
-    assert_eq!(parsed.finish_reason, FinishReason::Stop);
-    assert_eq!(
-        parsed.content,
-        Some("Files listed successfully.".to_string())
-    );
-    assert!(parsed.tool_calls.is_empty());
-    assert_eq!(parsed.usage.input_tokens, 150);
 }
 
 #[test]
@@ -236,8 +240,91 @@ fn test_openrouter_error_handling() {
 
 #[test]
 fn test_mistral_capabilities_and_setup() {
-    use providers::{mistral::MistralProvider, Provider};
+    use providers::mistral::MistralProvider;
     let provider = MistralProvider::new("test_key".to_string());
     let caps = provider.capabilities();
     assert!(caps.supports_tool_calling);
+}
+
+#[test]
+fn test_openai_capabilities_and_setup() {
+    let provider = OpenAIProvider::new("sk-test-key".to_string());
+    let caps = provider.capabilities();
+    assert!(caps.supports_tool_calling);
+    assert!(caps.supports_streaming);
+    assert!(!caps.native_context_caching);
+}
+
+#[test]
+fn test_openai_response_parsing_tool_call() {
+    let json_fixture = r#"{
+        "id": "chatcmpl-test456",
+        "choices": [
+            {
+                "finish_reason": "tool_calls",
+                "message": {
+                    "role": "assistant",
+                    "content": null,
+                    "tool_calls": [
+                        {
+                            "id": "call_openai_1",
+                            "type": "function",
+                            "function": {
+                                "name": "run_command",
+                                "arguments": "{\"CommandLine\":\"cargo test\"}"
+                            }
+                        }
+                    ]
+                }
+            }
+        ],
+        "usage": {
+            "prompt_tokens": 120,
+            "completion_tokens": 25,
+            "total_tokens": 145
+        }
+    }"#;
+
+    let resp_data: OpenAIChatResponse = serde_json::from_str(json_fixture).unwrap();
+    let parsed = parse_openai_response(resp_data, "fallback-id").unwrap();
+
+    assert_eq!(parsed.id, "chatcmpl-test456");
+    assert_eq!(parsed.finish_reason, FinishReason::ToolCalls);
+    assert_eq!(parsed.tool_calls.len(), 1);
+    assert_eq!(parsed.tool_calls[0].id, "call_openai_1");
+    assert_eq!(parsed.tool_calls[0].name, "run_command");
+    assert_eq!(
+        parsed.tool_calls[0].arguments,
+        serde_json::json!({ "CommandLine": "cargo test" })
+    );
+    assert_eq!(parsed.usage.input_tokens, 120);
+    assert_eq!(parsed.usage.output_tokens, 25);
+}
+
+#[test]
+fn test_openai_message_conversion() {
+    let messages = vec![
+        Message {
+            role: Role::System,
+            content: "You are a coding assistant.".to_string(),
+            tool_calls: None,
+            tool_results: None,
+        },
+        Message {
+            role: Role::User,
+            content: "Build project".to_string(),
+            tool_calls: None,
+            tool_results: None,
+        },
+    ];
+
+    let chat_msgs = convert_openai_messages(messages);
+    assert_eq!(chat_msgs.len(), 2);
+    assert_eq!(chat_msgs[0].role, "system");
+    assert_eq!(
+        chat_msgs[0].content.as_deref(),
+        Some("You are a coding assistant.")
+    );
+    assert_eq!(chat_msgs[1].role, "user");
+    assert_eq!(chat_msgs[1].content.as_deref(), Some("Build project"));
 }

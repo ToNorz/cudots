@@ -28,6 +28,7 @@ pub struct ModelOption {
 
 pub fn get_available_models(config: &Config) -> Vec<ModelOption> {
     let gemini_ok = config.gemini_api_key.is_some();
+    let openai_ok = config.openai_api_key.is_some();
     let openrouter_ok = config.openrouter_api_key.is_some();
     let mistral_ok = config.mistral_api_key.is_some();
 
@@ -50,6 +51,37 @@ pub fn get_available_models(config: &Config) -> Vec<ModelOption> {
             model_id: "gemini-2.5-pro".to_string(),
             description: "Deep reasoning and code review".to_string(),
             is_configured: gemini_ok,
+        },
+        // Native OpenAI / ChatGPT Models
+        ModelOption {
+            provider: "openai".to_string(),
+            model_id: "gpt-4o".to_string(),
+            description: "Flagship omni reasoning model (ChatGPT)".to_string(),
+            is_configured: openai_ok,
+        },
+        ModelOption {
+            provider: "openai".to_string(),
+            model_id: "gpt-4o-mini".to_string(),
+            description: "Fast, lightweight multimodal model".to_string(),
+            is_configured: openai_ok,
+        },
+        ModelOption {
+            provider: "openai".to_string(),
+            model_id: "o3-mini".to_string(),
+            description: "High-intelligence STEM/coding reasoning".to_string(),
+            is_configured: openai_ok,
+        },
+        ModelOption {
+            provider: "openai".to_string(),
+            model_id: "o1".to_string(),
+            description: "Deep reasoning flagship model".to_string(),
+            is_configured: openai_ok,
+        },
+        ModelOption {
+            provider: "openai".to_string(),
+            model_id: "o1-mini".to_string(),
+            description: "Fast STEM reasoning model".to_string(),
+            is_configured: openai_ok,
         },
         // OpenRouter Models
         ModelOption {
@@ -222,7 +254,7 @@ fn render_dialog_frame(
     // Center dialog card
     let dialog_width = 78.min(area.width.saturating_sub(4));
     let content_lines_count = if models.is_empty() {
-        14
+        16
     } else {
         models.len() as u16 + 8
     };
@@ -252,31 +284,65 @@ fn render_dialog_frame(
         let text = vec![
             Line::raw(""),
             Line::from(vec![Span::styled(
-                "  No AI provider API keys are currently configured.",
+                "  No AI provider API keys or account logins configured.",
                 Style::default().fg(Theme::TEXT_BRIGHT),
             )]),
             Line::raw(""),
             Line::from(vec![Span::styled(
-                "  Configure an API key using any of the following commands:",
+                "  To sign in with your account without an API key:",
+                Style::default().fg(Theme::TEXT_MUTED),
+            )]),
+            Line::from(vec![
+                Span::styled(
+                    "    * Sign in with ChatGPT: ",
+                    Style::default().fg(Theme::PRIMARY),
+                ),
+                Span::styled(
+                    "cunets login openai  (or /login in TUI)",
+                    Style::default().fg(Theme::TEXT_BRIGHT),
+                ),
+            ]),
+            Line::raw(""),
+            Line::from(vec![Span::styled(
+                "  Or configure an API key manually:",
                 Style::default().fg(Theme::TEXT_MUTED),
             )]),
             Line::raw(""),
             Line::from(vec![
-                Span::styled("    * Google Gemini: ", Style::default().fg(Theme::PRIMARY)),
+                Span::styled(
+                    "    * OpenAI / ChatGPT: ",
+                    Style::default().fg(Theme::PRIMARY),
+                ),
+                Span::styled(
+                    "cunets config set-key openai <KEY>",
+                    Style::default().fg(Theme::TEXT_BRIGHT),
+                ),
+            ]),
+            Line::from(vec![
+                Span::styled(
+                    "    * Google Gemini:   ",
+                    Style::default().fg(Theme::PRIMARY),
+                ),
                 Span::styled(
                     "cunets config set-key gemini <KEY>",
                     Style::default().fg(Theme::TEXT_BRIGHT),
                 ),
             ]),
             Line::from(vec![
-                Span::styled("    * OpenRouter:    ", Style::default().fg(Theme::PRIMARY)),
+                Span::styled(
+                    "    * OpenRouter:      ",
+                    Style::default().fg(Theme::PRIMARY),
+                ),
                 Span::styled(
                     "cunets config set-key openrouter <KEY>",
                     Style::default().fg(Theme::TEXT_BRIGHT),
                 ),
             ]),
             Line::from(vec![
-                Span::styled("    * Mistral:       ", Style::default().fg(Theme::PRIMARY)),
+                Span::styled(
+                    "    * Mistral:         ",
+                    Style::default().fg(Theme::PRIMARY),
+                ),
                 Span::styled(
                     "cunets config set-key mistral <KEY>",
                     Style::default().fg(Theme::TEXT_BRIGHT),
@@ -306,7 +372,7 @@ fn render_dialog_frame(
                 .add_modifier(Modifier::BOLD),
         ))
         .title_bottom(Span::styled(
-            " [Up/Down/j/k] Navigate | [Enter] Select & Save | [Esc/q] Cancel ",
+            " [Up/Down/j/k] Navigate | [Enter] Select | [l] Account Login | [k] Set API Key | [Esc/q] Cancel ",
             Style::default().fg(Theme::TEXT_DIM),
         ));
 
@@ -321,6 +387,7 @@ fn render_dialog_frame(
             current_provider = &opt.provider;
             let provider_name = match current_provider {
                 "gemini" => "Google Gemini",
+                "openai" => "OpenAI / ChatGPT",
                 "openrouter" => "OpenRouter",
                 "mistral" => "Mistral AI",
                 other => other,
@@ -402,10 +469,10 @@ mod tests {
         assert!(!configured.is_empty());
         assert!(configured.iter().all(|m| m.provider == "gemini"));
 
-        config.mistral_api_key = Some("mistral_key".to_string());
+        config.openai_api_key = Some("openai_key".to_string());
         let configured2 = get_configured_models(&config);
         assert!(configured2.iter().any(|m| m.provider == "gemini"));
-        assert!(configured2.iter().any(|m| m.provider == "mistral"));
+        assert!(configured2.iter().any(|m| m.provider == "openai"));
         assert!(!configured2.iter().any(|m| m.provider == "openrouter"));
     }
 }

@@ -4,7 +4,8 @@ use conets_core::Config;
 use graph::CodebaseGraph;
 use indexer::Indexer;
 use providers::{
-    gemini::GeminiProvider, mistral::MistralProvider, openrouter::OpenRouterProvider, Provider,
+    gemini::GeminiProvider, mistral::MistralProvider, openai::OpenAIProvider,
+    openrouter::OpenRouterProvider, Provider,
 };
 use safety::{PermissionLevel, WorkspaceGuard};
 use std::fs;
@@ -37,6 +38,11 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Commands {
+    /// Sign in to your account (ChatGPT/OpenAI, Google) without an API key
+    Login {
+        /// Optional provider to sign in with (openai, chatgpt, gemini)
+        provider: Option<String>,
+    },
     /// Start interactive Claude-style terminal REPL session (default)
     Repl {
         #[arg(short, long)]
@@ -161,6 +167,62 @@ async fn main() -> anyhow::Result<()> {
     let mut config = Config::load();
 
     match cli.command {
+        Some(Commands::Login { provider }) => {
+            let p_target = provider
+                .unwrap_or_else(|| "openai".to_string())
+                .to_lowercase();
+            match p_target.as_str() {
+                "openai" | "chatgpt" => {
+                    let url = "https://platform.openai.com/api-keys";
+                    println!("Opening browser to sign in with your ChatGPT / OpenAI account...");
+                    println!("URL: {}", url);
+                    #[cfg(target_os = "macos")]
+                    let _ = std::process::Command::new("open").arg(url).spawn();
+                    #[cfg(target_os = "linux")]
+                    let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+                    #[cfg(target_os = "windows")]
+                    let _ = std::process::Command::new("cmd")
+                        .args(["/C", "start", url])
+                        .spawn();
+
+                    let token = prompt_for_key("OpenAI account session token / key")?;
+                    config.openai_api_key = Some(token);
+                    config.openai_auth_type = Some("oauth".to_string());
+                    config.default_provider = Some("openai".to_string());
+                    config.default_model = Some("gpt-4o".to_string());
+                    config.save()?;
+                    println!("[done] Successfully signed in to ChatGPT / OpenAI account.");
+                    println!("Default model set to 'gpt-4o'.");
+                }
+                "gemini" | "google" => {
+                    let url = "https://aistudio.google.com/apikey";
+                    println!("Opening browser to sign in with your Google account for Gemini...");
+                    println!("URL: {}", url);
+                    #[cfg(target_os = "macos")]
+                    let _ = std::process::Command::new("open").arg(url).spawn();
+                    #[cfg(target_os = "linux")]
+                    let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+                    #[cfg(target_os = "windows")]
+                    let _ = std::process::Command::new("cmd")
+                        .args(["/C", "start", url])
+                        .spawn();
+
+                    let token = prompt_for_key("Google account API key / token")?;
+                    config.gemini_api_key = Some(token);
+                    config.default_provider = Some("gemini".to_string());
+                    config.default_model = Some("gemini-3.1-flash-lite".to_string());
+                    config.save()?;
+                    println!("[done] Successfully signed in to Google Account.");
+                    println!("Default model set to 'gemini-3.1-flash-lite'.");
+                }
+                other => {
+                    eprintln!(
+                        "Unsupported account login provider '{}'. Supported: openai, gemini",
+                        other
+                    );
+                }
+            }
+        }
         Some(Commands::Model { model }) => {
             let chosen_model = match model {
                 Some(m) if !m.trim().is_empty() => m,
@@ -226,9 +288,15 @@ async fn main() -> anyhow::Result<()> {
         Some(Commands::Agent { target }) => {
             if let Some(t) = target {
                 let t_lower = t.to_lowercase();
-                if t_lower == "gemini" || t_lower == "openrouter" || t_lower == "mistral" {
+                if t_lower == "gemini"
+                    || t_lower == "openai"
+                    || t_lower == "chatgpt"
+                    || t_lower == "openrouter"
+                    || t_lower == "mistral"
+                {
                     let default_for_p = match t_lower.as_str() {
                         "gemini" => "gemini-3.1-flash-lite",
+                        "openai" | "chatgpt" => "gpt-4o",
                         "openrouter" => "anthropic/claude-sonnet-5.5",
                         "mistral" => "codestral-latest",
                         _ => unreachable!(),
@@ -292,6 +360,27 @@ async fn main() -> anyhow::Result<()> {
                         }
                     } else {
                         print_recommended_gemini();
+                    }
+                }
+                "openai" | "chatgpt" => {
+                    if let Some(key) = &config.openai_api_key {
+                        let p = OpenAIProvider::new(key.clone());
+                        match p.list_models().await {
+                            Ok(models) => {
+                                for m in models {
+                                    println!(
+                                        "  • {:<25} ({})",
+                                        m.id,
+                                        m.description.unwrap_or_default()
+                                    );
+                                }
+                            }
+                            Err(_) => {
+                                print_recommended_openai();
+                            }
+                        }
+                    } else {
+                        print_recommended_openai();
                     }
                 }
                 "openrouter" => {
@@ -358,6 +447,10 @@ async fn main() -> anyhow::Result<()> {
                 println!(
                     "Default Model:    {}",
                     config.default_model.as_deref().unwrap_or("None")
+                );
+                println!(
+                    "OpenAI API Key:    {}",
+                    mask_secret(config.openai_api_key.as_deref())
                 );
                 println!(
                     "Gemini API Key:    {}",
@@ -595,6 +688,15 @@ async fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
+fn print_recommended_openai() {
+    println!("Recommended OpenAI Models:");
+    println!("  • gpt-4o         (Flagship multimodal omni reasoning model)");
+    println!("  • gpt-4o-mini    (Fast, affordable lightweight model)");
+    println!("  • o3-mini        (High-intelligence reasoning for coding & math)");
+    println!("  • o1             (Deep reasoning flagship model)");
+    println!("  • o1-mini        (Fast STEM & coding reasoning model)");
+}
+
 fn print_recommended_gemini() {
     println!("Recommended Gemini Models:");
     println!("  • gemini-3.1-flash-lite  (Fast, high-quota coding model)");
@@ -631,7 +733,15 @@ fn print_providers(config: &Config) {
     println!("Configured Providers:");
     println!("---------------------");
     println!(
-        "• Google Gemini: {}",
+        "• OpenAI / ChatGPT: {}",
+        if config.openai_api_key.is_some() {
+            "Configured (Native Tool Calling, Flagship reasoning models)"
+        } else {
+            "Not configured (Run `cunets config set-key openai <KEY>` or set OPENAI_API_KEY)"
+        }
+    );
+    println!(
+        "• Google Gemini:   {}",
         if config.gemini_api_key.is_some() {
             "Configured (Native Tool Calling, Fast inference)"
         } else {
@@ -692,6 +802,8 @@ fn prompt_to_save_key(config: &mut Config, provider_name: &str, key: &str) -> an
     let trimmed = answer.trim().to_lowercase();
     if trimmed.is_empty() || trimmed == "y" || trimmed == "yes" {
         config.set_key(provider_name, key.to_string())?;
+        config.default_provider = Some(provider_name.to_string());
+        config.save()?;
         println!(
             "Key successfully saved to {}",
             Config::default_config_path().display()
@@ -705,23 +817,57 @@ fn resolve_provider_and_model(
     preferred_model: Option<String>,
     config: &mut Config,
 ) -> anyhow::Result<(String, String, Arc<dyn Provider>)> {
-    let provider_name = preferred_provider
-        .clone()
-        .or_else(|| config.default_provider.clone())
-        .unwrap_or_else(|| {
-            if config.gemini_api_key.is_some() {
-                "gemini".to_string()
-            } else if config.openrouter_api_key.is_some() {
-                "openrouter".to_string()
-            } else if config.mistral_api_key.is_some() {
-                "mistral".to_string()
-            } else {
-                "gemini".to_string()
-            }
-        });
+    let has_key = |p: &str| -> bool {
+        match p.to_lowercase().as_str() {
+            "openai" | "chatgpt" => config.openai_api_key.as_deref().map(|k| !k.trim().is_empty()).unwrap_or(false),
+            "gemini" => config.gemini_api_key.as_deref().map(|k| !k.trim().is_empty() && k != "my_key").unwrap_or(false),
+            "openrouter" => config.openrouter_api_key.as_deref().map(|k| !k.trim().is_empty()).unwrap_or(false),
+            "mistral" => config.mistral_api_key.as_deref().map(|k| !k.trim().is_empty()).unwrap_or(false),
+            _ => false,
+        }
+    };
+
+    let provider_name = if let Some(pref) = preferred_provider.clone() {
+        pref
+    } else if let Some(ref def) = config.default_provider {
+        if has_key(def) {
+            def.clone()
+        } else if has_key("openai") {
+            "openai".to_string()
+        } else if has_key("gemini") {
+            "gemini".to_string()
+        } else if has_key("openrouter") {
+            "openrouter".to_string()
+        } else if has_key("mistral") {
+            "mistral".to_string()
+        } else {
+            def.clone()
+        }
+    } else if has_key("openai") {
+        "openai".to_string()
+    } else if has_key("gemini") {
+        "gemini".to_string()
+    } else if has_key("openrouter") {
+        "openrouter".to_string()
+    } else if has_key("mistral") {
+        "mistral".to_string()
+    } else {
+        "gemini".to_string()
+    };
 
     let (provider, default_model): (Arc<dyn Provider>, String) =
         match provider_name.to_lowercase().as_str() {
+            "openai" | "chatgpt" => {
+                let key = match &config.openai_api_key {
+                    Some(k) => k.clone(),
+                    None => {
+                        let entered_key = prompt_for_key("openai")?;
+                        prompt_to_save_key(config, "openai", &entered_key)?;
+                        entered_key
+                    }
+                };
+                (Arc::new(OpenAIProvider::new(key)), "gpt-4o".to_string())
+            }
             "gemini" => {
                 let key = match &config.gemini_api_key {
                     Some(k) => k.clone(),

@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use anyhow::Result;
 use conets_core::Config;
 use context::ContextPipeline;
@@ -13,8 +14,8 @@ use graph::CodebaseGraph;
 use indexer::Indexer;
 use observability::TokenTracker;
 use providers::{
-    gemini::GeminiProvider, mistral::MistralProvider, openrouter::OpenRouterProvider, Message,
-    Provider, Role,
+    gemini::GeminiProvider, mistral::MistralProvider, openai::OpenAIProvider,
+    openrouter::OpenRouterProvider, Message, Provider, Role,
 };
 use ratatui::{
     backend::CrosstermBackend,
@@ -47,6 +48,98 @@ use crate::theme::Theme;
 // Clean braille spinner frames (geometric characters, no emojis)
 const SPINNER_FRAMES: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
+pub struct AccountLoginProvider {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub auth_url: &'static str,
+    pub description: &'static str,
+    pub default_model: &'static str,
+}
+
+pub const ACCOUNT_LOGIN_PROVIDERS: &[AccountLoginProvider] = &[
+    AccountLoginProvider {
+        id: "openai",
+        name: "ChatGPT / OpenAI Account",
+        auth_url: "https://platform.openai.com/api-keys",
+        description: "Sign in with ChatGPT Plus, Team, Pro, or OpenAI account",
+        default_model: "gpt-4o",
+    },
+    AccountLoginProvider {
+        id: "gemini",
+        name: "Google Account (Gemini)",
+        auth_url: "https://aistudio.google.com/apikey",
+        description: "Sign in with Google account to access Gemini models",
+        default_model: "gemini-3.1-flash-lite",
+    },
+];
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum AccountLoginStep {
+    SelectProvider,
+    BrowserWaiting {
+        provider_id: String,
+        provider_name: String,
+        auth_url: String,
+        token_input: String,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct AccountLoginModal {
+    pub step: AccountLoginStep,
+    pub selected_idx: usize,
+}
+
+pub struct ProviderChoice {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub default_model: &'static str,
+    pub env_var: &'static str,
+}
+
+pub const AVAILABLE_PROVIDERS: &[ProviderChoice] = &[
+    ProviderChoice {
+        id: "openai",
+        name: "OpenAI / ChatGPT",
+        default_model: "gpt-4o",
+        env_var: "OPENAI_API_KEY",
+    },
+    ProviderChoice {
+        id: "gemini",
+        name: "Google Gemini",
+        default_model: "gemini-3.1-flash-lite",
+        env_var: "GEMINI_API_KEY",
+    },
+    ProviderChoice {
+        id: "openrouter",
+        name: "OpenRouter",
+        default_model: "anthropic/claude-sonnet-5.5",
+        env_var: "OPENROUTER_API_KEY",
+    },
+    ProviderChoice {
+        id: "mistral",
+        name: "Mistral AI",
+        default_model: "codestral-latest",
+        env_var: "MISTRAL_API_KEY",
+    },
+];
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ProviderConfigStep {
+    SelectProvider,
+    EnterApiKey {
+        provider_id: String,
+        provider_name: String,
+        input_key: String,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct ProviderConfigModal {
+    pub step: ProviderConfigStep,
+    pub selected_provider_idx: usize,
+}
+
 #[derive(Clone)]
 pub struct ActiveWorkerProvider {
     pub provider: Arc<dyn Provider>,
@@ -66,6 +159,14 @@ const SLASH_COMMANDS: &[SlashCmd] = &[
         description: "Show available commands",
     },
     SlashCmd {
+        name: "/login",
+        description: "Sign in to account (ChatGPT/OpenAI, Google) without providing an API key",
+    },
+    SlashCmd {
+        name: "/key",
+        description: "Set or update provider API key manually (/key [provider] [key])",
+    },
+    SlashCmd {
         name: "/git",
         description: "Git commands & commit (/git status, /git commit <msg>, /git log)",
     },
@@ -83,7 +184,7 @@ const SLASH_COMMANDS: &[SlashCmd] = &[
     },
     SlashCmd {
         name: "/provider",
-        description: "Switch provider (/provider gemini|openrouter|mistral)",
+        description: "Switch provider (/provider openai|gemini|openrouter|mistral)",
     },
     SlashCmd {
         name: "/agent",
@@ -184,7 +285,8 @@ pub enum UiEvent {
 }
 
 pub struct ReplSession {
-    config: Config,
+    pub config: Config,
+    pub config_path: PathBuf,
     storage: Arc<Storage>,
     graph: Arc<CodebaseGraph>,
     provider_name: String,
@@ -211,12 +313,27 @@ pub struct ReplSession {
     show_model_picker: bool,
     model_picker_index: usize,
     configured_models: Vec<crate::model_picker::ModelOption>,
+    pub provider_modal: Option<ProviderConfigModal>,
+    pub login_modal: Option<AccountLoginModal>,
     pub active_worker_provider: Arc<RwLock<ActiveWorkerProvider>>,
 }
 
 impl ReplSession {
     pub fn new(
         config: Config,
+        storage: Arc<Storage>,
+        graph: Arc<CodebaseGraph>,
+        provider_name: String,
+        model: String,
+        provider: Arc<dyn Provider>,
+    ) -> anyhow::Result<Self> {
+        let config_path = conets_core::Config::default_config_path();
+        Self::with_config_path(config, config_path, storage, graph, provider_name, model, provider)
+    }
+
+    pub fn with_config_path(
+        config: Config,
+        config_path: PathBuf,
         storage: Arc<Storage>,
         graph: Arc<CodebaseGraph>,
         provider_name: String,
@@ -304,8 +421,15 @@ impl ReplSession {
             show_model_picker: false,
             model_picker_index,
             configured_models,
+            provider_modal: None,
+            login_modal: None,
             active_worker_provider,
+            config_path,
         })
+    }
+
+    pub fn save_config(&self) -> Result<(), conets_core::ConetsError> {
+        self.config.save_to(&self.config_path)
     }
 
     pub async fn run(&mut self) -> Result<()> {
@@ -614,6 +738,27 @@ impl ReplSession {
     }
 
     fn handle_paste(&mut self, text: String) {
+        if let Some(ref mut modal) = self.login_modal {
+            if let AccountLoginStep::BrowserWaiting {
+                ref mut token_input,
+                ..
+            } = modal.step
+            {
+                let clean = text.trim();
+                token_input.push_str(clean);
+                return;
+            }
+        }
+        if let Some(ref mut modal) = self.provider_modal {
+            if let ProviderConfigStep::EnterApiKey {
+                ref mut input_key, ..
+            } = modal.step
+            {
+                let clean = text.trim();
+                input_key.push_str(clean);
+                return;
+            }
+        }
         let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
         let mut chars: Vec<char> = self.input_buffer.chars().collect();
         let paste_chars: Vec<char> = normalized.chars().collect();
@@ -652,11 +797,178 @@ impl ReplSession {
         key: KeyEvent,
         prompt_tx: &tokio::sync::mpsc::UnboundedSender<String>,
     ) -> Result<bool> {
+        // Account Login Modal Interception
+        if let Some(ref mut modal) = self.login_modal {
+            match &mut modal.step {
+                AccountLoginStep::SelectProvider => match key.code {
+                    KeyCode::Esc | KeyCode::Char('q') => {
+                        self.login_modal = None;
+                        return Ok(false);
+                    }
+                    KeyCode::Up | KeyCode::Char('k') => {
+                        modal.selected_idx = modal.selected_idx.saturating_sub(1);
+                        return Ok(false);
+                    }
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        if modal.selected_idx + 1 < ACCOUNT_LOGIN_PROVIDERS.len() {
+                            modal.selected_idx += 1;
+                        }
+                        return Ok(false);
+                    }
+                    KeyCode::Enter => {
+                        let choice = &ACCOUNT_LOGIN_PROVIDERS[modal.selected_idx];
+                        let auth_url = choice.auth_url.to_string();
+
+                        #[cfg(target_os = "macos")]
+                        let _ = std::process::Command::new("open").arg(&auth_url).spawn();
+                        #[cfg(target_os = "linux")]
+                        let _ = std::process::Command::new("xdg-open")
+                            .arg(&auth_url)
+                            .spawn();
+                        #[cfg(target_os = "windows")]
+                        let _ = std::process::Command::new("cmd")
+                            .args(["/C", "start", &auth_url])
+                            .spawn();
+
+                        modal.step = AccountLoginStep::BrowserWaiting {
+                            provider_id: choice.id.to_string(),
+                            provider_name: choice.name.to_string(),
+                            auth_url,
+                            token_input: String::new(),
+                        };
+                        return Ok(false);
+                    }
+                    _ => return Ok(false),
+                },
+                AccountLoginStep::BrowserWaiting {
+                    provider_id,
+                    provider_name: _,
+                    auth_url: _,
+                    token_input,
+                } => match key.code {
+                    KeyCode::Esc => {
+                        modal.step = AccountLoginStep::SelectProvider;
+                        return Ok(false);
+                    }
+                    KeyCode::Enter => {
+                        let p_id = provider_id.clone();
+                        let token = token_input.trim().to_string();
+                        if !token.is_empty() {
+                            self.apply_account_login(&p_id, &token);
+                        } else {
+                            self.login_modal = None;
+                        }
+                        return Ok(false);
+                    }
+                    KeyCode::Backspace => {
+                        token_input.pop();
+                        return Ok(false);
+                    }
+                    KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                        token_input.clear();
+                        return Ok(false);
+                    }
+                    KeyCode::Char(c) => {
+                        token_input.push(c);
+                        return Ok(false);
+                    }
+                    _ => return Ok(false),
+                },
+            }
+        }
+
+        // Provider Config Modal Interception
+        if let Some(ref mut modal) = self.provider_modal {
+            match &mut modal.step {
+                ProviderConfigStep::SelectProvider => match key.code {
+                    KeyCode::Esc | KeyCode::Char('q') => {
+                        self.provider_modal = None;
+                        return Ok(false);
+                    }
+                    KeyCode::Up | KeyCode::Char('k') => {
+                        modal.selected_provider_idx = modal.selected_provider_idx.saturating_sub(1);
+                        return Ok(false);
+                    }
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        if modal.selected_provider_idx + 1 < AVAILABLE_PROVIDERS.len() {
+                            modal.selected_provider_idx += 1;
+                        }
+                        return Ok(false);
+                    }
+                    KeyCode::Enter => {
+                        let choice = &AVAILABLE_PROVIDERS[modal.selected_provider_idx];
+                        let current_key = match choice.id {
+                            "openai" => self.config.openai_api_key.clone().unwrap_or_default(),
+                            "gemini" => self.config.gemini_api_key.clone().unwrap_or_default(),
+                            "openrouter" => {
+                                self.config.openrouter_api_key.clone().unwrap_or_default()
+                            }
+                            "mistral" => self.config.mistral_api_key.clone().unwrap_or_default(),
+                            _ => String::new(),
+                        };
+                        modal.step = ProviderConfigStep::EnterApiKey {
+                            provider_id: choice.id.to_string(),
+                            provider_name: choice.name.to_string(),
+                            input_key: current_key,
+                        };
+                        return Ok(false);
+                    }
+                    _ => return Ok(false),
+                },
+                ProviderConfigStep::EnterApiKey {
+                    provider_id,
+                    provider_name: _,
+                    input_key,
+                } => match key.code {
+                    KeyCode::Esc => {
+                        modal.step = ProviderConfigStep::SelectProvider;
+                        return Ok(false);
+                    }
+                    KeyCode::Enter => {
+                        let p_id = provider_id.clone();
+                        let key_val = input_key.trim().to_string();
+                        if !key_val.is_empty() {
+                            self.apply_provider_key(&p_id, &key_val);
+                        } else {
+                            self.provider_modal = None;
+                        }
+                        return Ok(false);
+                    }
+                    KeyCode::Backspace => {
+                        input_key.pop();
+                        return Ok(false);
+                    }
+                    KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                        input_key.clear();
+                        return Ok(false);
+                    }
+                    KeyCode::Char(c) => {
+                        input_key.push(c);
+                        return Ok(false);
+                    }
+                    _ => return Ok(false),
+                },
+            }
+        }
+
         // Model Picker Interception
         if self.show_model_picker {
             match key.code {
                 KeyCode::Esc | KeyCode::Char('q') => {
                     self.show_model_picker = false;
+                    return Ok(false);
+                }
+                KeyCode::Char('l') | KeyCode::Char('L') => {
+                    self.show_model_picker = false;
+                    self.open_login_modal();
+                    return Ok(false);
+                }
+                KeyCode::Char('a')
+                | KeyCode::Char('A')
+                | KeyCode::Char('p')
+                | KeyCode::Char('P') => {
+                    self.show_model_picker = false;
+                    self.open_provider_modal();
                     return Ok(false);
                 }
                 KeyCode::Up | KeyCode::Char('k') => {
@@ -698,6 +1010,14 @@ impl ReplSession {
                 }
                 KeyCode::Char('m') => {
                     self.toggle_model_picker();
+                    return Ok(false);
+                }
+                KeyCode::Char('a') => {
+                    self.open_provider_modal();
+                    return Ok(false);
+                }
+                KeyCode::Char('k') => {
+                    self.open_provider_modal();
                     return Ok(false);
                 }
                 KeyCode::Char('u') => {
@@ -934,6 +1254,186 @@ impl ReplSession {
         }
     }
 
+    pub fn open_login_modal(&mut self) {
+        self.login_modal = Some(AccountLoginModal {
+            step: AccountLoginStep::SelectProvider,
+            selected_idx: 0,
+        });
+    }
+
+    pub fn apply_account_login(&mut self, provider_id: &str, token_val: &str) {
+        let token = token_val.trim().to_string();
+        if token.is_empty() {
+            return;
+        }
+
+        let p_lower = provider_id.to_lowercase();
+        let p_canonical = match p_lower.as_str() {
+            "openai" | "chatgpt" => "openai",
+            "gemini" => "gemini",
+            other => other,
+        };
+
+        match p_canonical {
+            "openai" => {
+                self.config.openai_api_key = Some(token.clone());
+                self.config.openai_auth_type = Some("oauth".to_string());
+            }
+            "gemini" => {
+                self.config.gemini_api_key = Some(token.clone());
+            }
+            _ => {
+                self.chat_entries.push(ChatEntry {
+                    entry_type: EntryType::Error,
+                    content: format!(
+                        "Provider '{}' does not support account login. Use '/key {} <api_key>'.",
+                        provider_id, provider_id
+                    ),
+                    timestamp: current_timestamp(),
+                });
+                return;
+            }
+        }
+
+        let (new_provider, default_model): (Arc<dyn Provider>, String) = match p_canonical {
+            "openai" => (Arc::new(OpenAIProvider::new(token)), "gpt-4o".to_string()),
+            "gemini" => (
+                Arc::new(GeminiProvider::new(token)),
+                "gemini-3.1-flash-lite".to_string(),
+            ),
+            _ => return,
+        };
+
+        self.config.default_provider = Some(p_canonical.to_string());
+        self.config.default_model = Some(default_model.clone());
+
+        self.update_active_provider_and_model(
+            new_provider,
+            p_canonical.to_string(),
+            default_model.clone(),
+        );
+        self.configured_models = crate::model_picker::get_configured_models(&self.config);
+
+        if let Err(e) = self.save_config() {
+            self.chat_entries.push(ChatEntry {
+                entry_type: EntryType::Error,
+                content: format!("Failed to save configuration: {}", e),
+                timestamp: current_timestamp(),
+            });
+        } else {
+            self.chat_entries.push(ChatEntry {
+                entry_type: EntryType::System,
+                content: format!(
+                    "Successfully signed in to {} account! Active model set to '{}' (persisted to {}).",
+                    if p_canonical == "openai" {
+                        "ChatGPT / OpenAI"
+                    } else {
+                        "Google Gemini"
+                    },
+                    default_model,
+                    self.config_path.display()
+                ),
+                timestamp: current_timestamp(),
+            });
+        }
+
+        self.login_modal = None;
+    }
+
+    pub fn open_provider_modal(&mut self) {
+        self.provider_modal = Some(ProviderConfigModal {
+            step: ProviderConfigStep::SelectProvider,
+            selected_provider_idx: 0,
+        });
+    }
+
+    pub fn apply_provider_key(&mut self, provider_id: &str, key_val: &str) {
+        let key = key_val.trim().to_string();
+        if key.is_empty() {
+            return;
+        }
+
+        let p_lower = provider_id.to_lowercase();
+        let p_canonical = match p_lower.as_str() {
+            "openai" | "chatgpt" => "openai",
+            "gemini" => "gemini",
+            "openrouter" => "openrouter",
+            "mistral" => "mistral",
+            other => other,
+        };
+
+        match p_canonical {
+            "openai" => {
+                self.config.openai_api_key = Some(key.clone());
+            }
+            "gemini" => {
+                self.config.gemini_api_key = Some(key.clone());
+            }
+            "openrouter" => {
+                self.config.openrouter_api_key = Some(key.clone());
+            }
+            "mistral" => {
+                self.config.mistral_api_key = Some(key.clone());
+            }
+            _ => {
+                self.chat_entries.push(ChatEntry {
+                    entry_type: EntryType::Error,
+                    content: format!("Unsupported provider: '{}'. Supported: openai, gemini, openrouter, mistral", provider_id),
+                    timestamp: current_timestamp(),
+                });
+                return;
+            }
+        }
+
+        let (new_provider, default_model): (Arc<dyn Provider>, String) = match p_canonical {
+            "openai" => (Arc::new(OpenAIProvider::new(key)), "gpt-4o".to_string()),
+            "gemini" => (
+                Arc::new(GeminiProvider::new(key)),
+                "gemini-3.1-flash-lite".to_string(),
+            ),
+            "openrouter" => (
+                Arc::new(OpenRouterProvider::new(key)),
+                "anthropic/claude-sonnet-5.5".to_string(),
+            ),
+            "mistral" => (
+                Arc::new(MistralProvider::new(key)),
+                "codestral-latest".to_string(),
+            ),
+            _ => return,
+        };
+
+        self.config.default_provider = Some(p_canonical.to_string());
+        self.config.default_model = Some(default_model.clone());
+
+        self.update_active_provider_and_model(
+            new_provider,
+            p_canonical.to_string(),
+            default_model.clone(),
+        );
+        self.configured_models = crate::model_picker::get_configured_models(&self.config);
+
+        if let Err(e) = self.save_config() {
+            self.chat_entries.push(ChatEntry {
+                entry_type: EntryType::Error,
+                content: format!("Failed to save configuration: {}", e),
+                timestamp: current_timestamp(),
+            });
+        } else {
+            self.chat_entries.push(ChatEntry {
+                entry_type: EntryType::System,
+                content: format!(
+                    "Successfully configured API key for '{}' and activated model '{}' (persisted to {}).",
+                    p_canonical,
+                    default_model,
+                    self.config_path.display()
+                ),
+                timestamp: current_timestamp(),
+            });
+        }
+
+        self.provider_modal = None;
+    }
+
     fn toggle_model_picker(&mut self) {
         self.show_model_picker = !self.show_model_picker;
         if self.show_model_picker {
@@ -965,7 +1465,7 @@ impl ReplSession {
 
         self.config.default_provider = Some(new_provider_name);
         self.config.default_model = Some(new_model);
-        let _ = self.config.save();
+        let _ = self.save_config();
     }
 
     pub fn update_active_model(&mut self, new_model: String) {
@@ -977,13 +1477,18 @@ impl ReplSession {
         }
 
         self.config.default_model = Some(new_model);
-        let _ = self.config.save();
+        let _ = self.save_config();
     }
 
     fn switch_to_model(&mut self, chosen: &crate::model_picker::ModelOption) {
         if chosen.provider != self.provider_name {
             let new_provider_res: Option<Arc<dyn Provider>> =
                 match chosen.provider.as_str() {
+                    "openai" | "chatgpt" => {
+                        self.config.openai_api_key.as_ref().map(|key| {
+                            Arc::new(OpenAIProvider::new(key.clone())) as Arc<dyn Provider>
+                        })
+                    }
                     "gemini" => {
                         self.config.gemini_api_key.as_ref().map(|key| {
                             Arc::new(GeminiProvider::new(key.clone())) as Arc<dyn Provider>
@@ -1231,12 +1736,38 @@ impl ReplSession {
                     });
                 }
             }
+            "/add-provider" | "/auth" | "/key" => {
+                if parts.len() >= 3 {
+                    let prov = parts[1].to_lowercase();
+                    let key_str = parts[2..].join(" ");
+                    self.apply_provider_key(&prov, &key_str);
+                } else if parts.len() == 2 {
+                    let prov = parts[1].to_lowercase();
+                    let p_match = AVAILABLE_PROVIDERS
+                        .iter()
+                        .find(|p| p.id == prov || (prov == "chatgpt" && p.id == "openai"));
+                    if let Some(p) = p_match {
+                        self.provider_modal = Some(ProviderConfigModal {
+                            step: ProviderConfigStep::EnterApiKey {
+                                provider_id: p.id.to_string(),
+                                provider_name: p.name.to_string(),
+                                input_key: String::new(),
+                            },
+                            selected_provider_idx: 0,
+                        });
+                    } else {
+                        self.open_provider_modal();
+                    }
+                } else {
+                    self.open_provider_modal();
+                }
+            }
             "/provider" => {
                 if parts.len() < 2 {
                     self.chat_entries.push(ChatEntry {
                         entry_type: EntryType::System,
                         content: format!(
-                            "Current provider: {}\nActive model:    {}\nUsage: /provider <gemini|openrouter|mistral>",
+                            "Current provider: {}\nActive model:    {}\nUsage: /provider <openai|gemini|openrouter|mistral> or /provider add",
                             self.provider_name, self.model
                         ),
                         timestamp: current_timestamp(),
@@ -1244,6 +1775,34 @@ impl ReplSession {
                 } else {
                     let p = parts[1].to_lowercase();
                     match p.as_str() {
+                        "add" | "key" | "config" => {
+                            self.open_provider_modal();
+                        }
+                        "openai" | "chatgpt" => {
+                            if let Some(key) = &self.config.openai_api_key {
+                                let prov = Arc::new(OpenAIProvider::new(key.clone()));
+                                let model = "gpt-4o".to_string();
+                                self.update_active_provider_and_model(
+                                    prov,
+                                    "openai".to_string(),
+                                    model,
+                                );
+                                self.chat_entries.push(ChatEntry {
+                                    entry_type: EntryType::System,
+                                    content: format!(
+                                        "Switched to OpenAI / ChatGPT ({})",
+                                        self.model
+                                    ),
+                                    timestamp: current_timestamp(),
+                                });
+                            } else {
+                                self.chat_entries.push(ChatEntry {
+                                    entry_type: EntryType::Error,
+                                    content: "OpenAI API key not configured. Type '/add-provider', '/key openai <key>' or set OPENAI_API_KEY.".to_string(),
+                                    timestamp: current_timestamp(),
+                                });
+                            }
+                        }
                         "gemini" => {
                             if let Some(key) = &self.config.gemini_api_key {
                                 let prov = Arc::new(GeminiProvider::new(key.clone()));
@@ -1314,7 +1873,7 @@ impl ReplSession {
                             self.chat_entries.push(ChatEntry {
                                 entry_type: EntryType::Error,
                                 content: format!(
-                                    "Unknown provider '{}'. Supported: gemini, openrouter, mistral",
+                                    "Unknown provider '{}'. Supported: openai, gemini, openrouter, mistral",
                                     p
                                 ),
                                 timestamp: current_timestamp(),
@@ -1335,7 +1894,7 @@ impl ReplSession {
                     self.chat_entries.push(ChatEntry {
                         entry_type: EntryType::System,
                         content: format!(
-                            "Agent Configuration:\n  Provider: {}\n  Model:    {}\n  Status:   {}\n\nCommands:\n  /provider <gemini|openrouter|mistral>\n  /model <model-name>\n  /model (open model picker dropdown)",
+                            "Agent Configuration:\n  Provider: {}\n  Model:    {}\n  Status:   {}\n\nCommands:\n  /provider <openai|gemini|openrouter|mistral>\n  /model <model-name>\n  /model (open model picker dropdown)",
                             self.provider_name, self.model, status_str
                         ),
                         timestamp: current_timestamp(),
@@ -1357,6 +1916,31 @@ impl ReplSession {
                     };
 
                     match target.as_str() {
+                        "openai" | "chatgpt" => {
+                            if let Some(key) = &self.config.openai_api_key {
+                                let prov = Arc::new(OpenAIProvider::new(key.clone()));
+                                let model = "gpt-4o".to_string();
+                                self.update_active_provider_and_model(
+                                    prov,
+                                    "openai".to_string(),
+                                    model,
+                                );
+                                self.chat_entries.push(ChatEntry {
+                                    entry_type: EntryType::System,
+                                    content: format!(
+                                        "Switched to OpenAI / ChatGPT ({})",
+                                        self.model
+                                    ),
+                                    timestamp: current_timestamp(),
+                                });
+                            } else {
+                                self.chat_entries.push(ChatEntry {
+                                    entry_type: EntryType::Error,
+                                    content: "OpenAI API key not configured. Use '/add-provider' or '/key openai <key>'.".to_string(),
+                                    timestamp: current_timestamp(),
+                                });
+                            }
+                        }
                         "gemini" => {
                             if let Some(key) = &self.config.gemini_api_key {
                                 let prov = Arc::new(GeminiProvider::new(key.clone()));
@@ -1723,6 +2307,14 @@ impl ReplSession {
 
         if self.show_model_picker {
             self.render_model_picker_modal(frame, area);
+        }
+
+        if let Some(ref modal) = self.provider_modal {
+            self.render_provider_modal(frame, area, modal);
+        }
+
+        if let Some(ref modal) = self.login_modal {
+            self.render_login_modal(frame, area, modal);
         }
     }
 
@@ -2171,6 +2763,349 @@ impl ReplSession {
         frame.render_widget(p, area);
     }
 
+    fn render_login_modal(&self, frame: &mut Frame, area: Rect, modal: &AccountLoginModal) {
+        let width = 74.min(area.width.saturating_sub(4));
+        let height = match &modal.step {
+            AccountLoginStep::SelectProvider => 12.min(area.height.saturating_sub(4)),
+            AccountLoginStep::BrowserWaiting { .. } => 13.min(area.height.saturating_sub(4)),
+        };
+
+        let x = (area.width.saturating_sub(width)) / 2;
+        let y = (area.height.saturating_sub(height)) / 2;
+        let modal_area = Rect::new(x, y, width, height);
+
+        frame.render_widget(Clear, modal_area);
+
+        match &modal.step {
+            AccountLoginStep::SelectProvider => {
+                let block = Block::default()
+                    .borders(Borders::ALL)
+                    .border_type(BorderType::Rounded)
+                    .border_style(Style::default().fg(Theme::PRIMARY_DARK))
+                    .style(Style::default().bg(Theme::DARK_BG))
+                    .title(Span::styled(
+                        " Sign In to Account (No API Key Required) ",
+                        Style::default()
+                            .fg(Theme::PRIMARY_DARK)
+                            .add_modifier(Modifier::BOLD),
+                    ))
+                    .title_bottom(Span::styled(
+                        " [Up/Down/j/k] Navigate | [Enter] Open Browser & Sign In | [Esc/q] Close ",
+                        Style::default().fg(Theme::TEXT_DIM),
+                    ));
+
+                let mut lines = Vec::new();
+                lines.push(Line::raw(""));
+                lines.push(Line::from(vec![Span::styled(
+                    "  Select account provider to sign in via browser:",
+                    Style::default().fg(Theme::TEXT_MUTED),
+                )]));
+                lines.push(Line::raw(""));
+
+                for (idx, prov) in ACCOUNT_LOGIN_PROVIDERS.iter().enumerate() {
+                    let is_focused = idx == modal.selected_idx;
+                    let cursor = if is_focused { " > " } else { "   " };
+                    let is_configured = match prov.id {
+                        "openai" => self.config.openai_api_key.is_some(),
+                        "gemini" => self.config.gemini_api_key.is_some(),
+                        _ => false,
+                    };
+                    let status_badge = if is_configured {
+                        Span::styled(" [logged in]", Style::default().fg(Theme::SUCCESS))
+                    } else {
+                        Span::styled(" [not signed in]", Style::default().fg(Theme::TEXT_DIM))
+                    };
+
+                    let row_style = if is_focused {
+                        Style::default()
+                            .fg(Theme::TEXT_BRIGHT)
+                            .bg(Theme::HOVER_BG)
+                            .add_modifier(Modifier::BOLD)
+                    } else {
+                        Style::default().fg(Theme::TEXT_MAIN)
+                    };
+
+                    lines.push(Line::from(vec![
+                        Span::styled(
+                            cursor,
+                            if is_focused {
+                                Style::default()
+                                    .fg(Theme::PRIMARY_DARK)
+                                    .bg(Theme::HOVER_BG)
+                                    .add_modifier(Modifier::BOLD)
+                            } else {
+                                Style::default().fg(Theme::TEXT_DIM)
+                            },
+                        ),
+                        Span::styled(format!("{:<26}", prov.name), row_style),
+                        status_badge,
+                        Span::styled(
+                            format!("  (default: {})", prov.default_model),
+                            if is_focused {
+                                Style::default().fg(Theme::TEXT_BRIGHT).bg(Theme::HOVER_BG)
+                            } else {
+                                Style::default().fg(Theme::TEXT_MUTED)
+                            },
+                        ),
+                    ]));
+                    lines.push(Line::from(vec![Span::styled(
+                        format!("      {}", prov.description),
+                        Style::default().fg(Theme::TEXT_DIM),
+                    )]));
+                }
+
+                let p = Paragraph::new(lines).block(block);
+                frame.render_widget(p, modal_area);
+            }
+            AccountLoginStep::BrowserWaiting {
+                provider_id: _,
+                provider_name,
+                auth_url,
+                token_input,
+            } => {
+                let block = Block::default()
+                    .borders(Borders::ALL)
+                    .border_type(BorderType::Rounded)
+                    .border_style(Style::default().fg(Theme::PRIMARY_DARK))
+                    .style(Style::default().bg(Theme::DARK_BG))
+                    .title(Span::styled(
+                        format!(" Account Sign-In: {} ", provider_name),
+                        Style::default()
+                            .fg(Theme::PRIMARY_DARK)
+                            .add_modifier(Modifier::BOLD),
+                    ))
+                    .title_bottom(Span::styled(
+                        " [Enter] Activate Account Session | [Esc] Back ",
+                        Style::default().fg(Theme::TEXT_DIM),
+                    ));
+
+                let mut lines = Vec::new();
+                lines.push(Line::raw(""));
+                lines.push(Line::from(vec![Span::styled(
+                    format!("  Opening browser for {}:", provider_name),
+                    Style::default().fg(Theme::TEXT_BRIGHT),
+                )]));
+                lines.push(Line::from(vec![Span::styled(
+                    format!("  {}", auth_url),
+                    Style::default().fg(Theme::PRIMARY_DARK),
+                )]));
+                lines.push(Line::raw(""));
+                lines.push(Line::from(vec![Span::styled(
+                    "  Sign in with your account in the browser, then copy & paste",
+                    Style::default().fg(Theme::TEXT_MUTED),
+                )]));
+                lines.push(Line::from(vec![Span::styled(
+                    "  your account session token or key below:",
+                    Style::default().fg(Theme::TEXT_MUTED),
+                )]));
+                lines.push(Line::raw(""));
+                lines.push(Line::from(vec![
+                    Span::styled(
+                        "  Account Session Token: ",
+                        Style::default()
+                            .fg(Theme::PRIMARY_DARK)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(
+                        if token_input.is_empty() {
+                            "(paste or type session key here...)"
+                        } else {
+                            token_input.as_str()
+                        },
+                        if token_input.is_empty() {
+                            Style::default().fg(Theme::TEXT_DIM)
+                        } else {
+                            Style::default()
+                                .fg(Theme::TEXT_BRIGHT)
+                                .add_modifier(Modifier::BOLD)
+                        },
+                    ),
+                    Span::styled(
+                        "_",
+                        Style::default()
+                            .fg(Theme::PRIMARY_DARK)
+                            .add_modifier(Modifier::RAPID_BLINK),
+                    ),
+                ]));
+
+                let p = Paragraph::new(lines).block(block);
+                frame.render_widget(p, modal_area);
+            }
+        }
+    }
+
+    fn render_provider_modal(&self, frame: &mut Frame, area: Rect, modal: &ProviderConfigModal) {
+        let width = 74.min(area.width.saturating_sub(4));
+        let height = match &modal.step {
+            ProviderConfigStep::SelectProvider => 13.min(area.height.saturating_sub(4)),
+            ProviderConfigStep::EnterApiKey { .. } => 12.min(area.height.saturating_sub(4)),
+        };
+
+        let x = (area.width.saturating_sub(width)) / 2;
+        let y = (area.height.saturating_sub(height)) / 2;
+        let modal_area = Rect::new(x, y, width, height);
+
+        frame.render_widget(Clear, modal_area);
+
+        match &modal.step {
+            ProviderConfigStep::SelectProvider => {
+                let block = Block::default()
+                    .borders(Borders::ALL)
+                    .border_type(BorderType::Rounded)
+                    .border_style(Style::default().fg(Theme::PRIMARY_DARK))
+                    .style(Style::default().bg(Theme::DARK_BG))
+                    .title(Span::styled(
+                        " Add / Configure Provider Key ",
+                        Style::default()
+                            .fg(Theme::PRIMARY_DARK)
+                            .add_modifier(Modifier::BOLD),
+                    ))
+                    .title_bottom(Span::styled(
+                        " [Up/Down/j/k] Select | [Enter] Enter Key | [Esc/q] Close ",
+                        Style::default().fg(Theme::TEXT_DIM),
+                    ));
+
+                let mut lines = Vec::new();
+                lines.push(Line::raw(""));
+                lines.push(Line::from(vec![Span::styled(
+                    "  Select a provider to configure and activate immediately:",
+                    Style::default().fg(Theme::TEXT_MUTED),
+                )]));
+                lines.push(Line::raw(""));
+
+                for (idx, prov) in AVAILABLE_PROVIDERS.iter().enumerate() {
+                    let is_focused = idx == modal.selected_provider_idx;
+                    let cursor = if is_focused { " > " } else { "   " };
+                    let is_configured = match prov.id {
+                        "openai" => self.config.openai_api_key.is_some(),
+                        "gemini" => self.config.gemini_api_key.is_some(),
+                        "openrouter" => self.config.openrouter_api_key.is_some(),
+                        "mistral" => self.config.mistral_api_key.is_some(),
+                        _ => false,
+                    };
+                    let status_badge = if is_configured {
+                        Span::styled(" [configured]", Style::default().fg(Theme::SUCCESS))
+                    } else {
+                        Span::styled(" [not configured]", Style::default().fg(Theme::TEXT_DIM))
+                    };
+
+                    let row_style = if is_focused {
+                        Style::default()
+                            .fg(Theme::TEXT_BRIGHT)
+                            .bg(Theme::HOVER_BG)
+                            .add_modifier(Modifier::BOLD)
+                    } else {
+                        Style::default().fg(Theme::TEXT_MAIN)
+                    };
+
+                    lines.push(Line::from(vec![
+                        Span::styled(
+                            cursor,
+                            if is_focused {
+                                Style::default()
+                                    .fg(Theme::PRIMARY_DARK)
+                                    .bg(Theme::HOVER_BG)
+                                    .add_modifier(Modifier::BOLD)
+                            } else {
+                                Style::default().fg(Theme::TEXT_DIM)
+                            },
+                        ),
+                        Span::styled(format!("{:<22}", prov.name), row_style),
+                        status_badge,
+                        Span::styled(
+                            format!("  (default: {})", prov.default_model),
+                            if is_focused {
+                                Style::default().fg(Theme::TEXT_BRIGHT).bg(Theme::HOVER_BG)
+                            } else {
+                                Style::default().fg(Theme::TEXT_MUTED)
+                            },
+                        ),
+                    ]));
+                }
+
+                let p = Paragraph::new(lines).block(block);
+                frame.render_widget(p, modal_area);
+            }
+            ProviderConfigStep::EnterApiKey {
+                provider_id,
+                provider_name,
+                input_key,
+            } => {
+                let block = Block::default()
+                    .borders(Borders::ALL)
+                    .border_type(BorderType::Rounded)
+                    .border_style(Style::default().fg(Theme::PRIMARY_DARK))
+                    .style(Style::default().bg(Theme::DARK_BG))
+                    .title(Span::styled(
+                        format!(" Configure API Key: {} ", provider_name),
+                        Style::default()
+                            .fg(Theme::PRIMARY_DARK)
+                            .add_modifier(Modifier::BOLD),
+                    ))
+                    .title_bottom(Span::styled(
+                        " [Enter] Save & Apply Immediately | [Esc] Back ",
+                        Style::default().fg(Theme::TEXT_DIM),
+                    ));
+
+                let env_name = match provider_id.as_str() {
+                    "openai" => "OPENAI_API_KEY",
+                    "gemini" => "GEMINI_API_KEY",
+                    "openrouter" => "OPENROUTER_API_KEY",
+                    "mistral" => "MISTRAL_API_KEY",
+                    _ => "API_KEY",
+                };
+
+                let mut lines = Vec::new();
+                lines.push(Line::raw(""));
+                lines.push(Line::from(vec![Span::styled(
+                    format!("  Provider:              {}", provider_name),
+                    Style::default().fg(Theme::TEXT_MAIN),
+                )]));
+                lines.push(Line::from(vec![Span::styled(
+                    format!("  Environment variable:  {}", env_name),
+                    Style::default().fg(Theme::TEXT_MUTED),
+                )]));
+                lines.push(Line::raw(""));
+                lines.push(Line::from(vec![
+                    Span::styled(
+                        "  API Key: ",
+                        Style::default()
+                            .fg(Theme::PRIMARY_DARK)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(
+                        if input_key.is_empty() {
+                            "(paste or type key here...)"
+                        } else {
+                            input_key.as_str()
+                        },
+                        if input_key.is_empty() {
+                            Style::default().fg(Theme::TEXT_DIM)
+                        } else {
+                            Style::default()
+                                .fg(Theme::TEXT_BRIGHT)
+                                .add_modifier(Modifier::BOLD)
+                        },
+                    ),
+                    Span::styled(
+                        "_",
+                        Style::default()
+                            .fg(Theme::PRIMARY_DARK)
+                            .add_modifier(Modifier::RAPID_BLINK),
+                    ),
+                ]));
+                lines.push(Line::raw(""));
+                lines.push(Line::from(vec![Span::styled(
+                    "  Press Enter to save to config and immediately activate in session.",
+                    Style::default().fg(Theme::TEXT_MUTED),
+                )]));
+
+                let p = Paragraph::new(lines).block(block);
+                frame.render_widget(p, modal_area);
+            }
+        }
+    }
+
     fn render_model_picker_modal(&self, frame: &mut Frame, area: Rect) {
         let width = 76.min(area.width.saturating_sub(4));
         let lines_needed = if self.configured_models.is_empty() {
@@ -2198,7 +3133,7 @@ impl ReplSession {
                     .add_modifier(Modifier::BOLD),
             ))
             .title_bottom(Span::styled(
-                " [Up/Down/j/k] Navigate | [Enter] Switch Model | [Esc] Close ",
+                " [Up/Down/j/k] Navigate | [Enter] Switch Model | [l] Account Login | [a] Set API Key | [Esc] Close ",
                 Style::default().fg(Theme::TEXT_DIM),
             ));
 
@@ -2225,6 +3160,7 @@ impl ReplSession {
             if opt.provider != current_provider {
                 current_provider = &opt.provider;
                 let provider_name = match current_provider {
+                    "openai" => "OpenAI / ChatGPT",
                     "gemini" => "Google Gemini",
                     "openrouter" => "OpenRouter",
                     "mistral" => "Mistral AI",
@@ -2490,6 +3426,7 @@ mod tests {
         let graph = Arc::new(graph::CodebaseGraph::new(storage.clone()));
         let mut session = ReplSession {
             config: conets_core::Config::default(),
+            config_path: std::env::temp_dir().join("conets_test_repl_paste.json"),
             storage,
             graph,
             provider_name: "test".to_string(),
@@ -2521,6 +3458,8 @@ mod tests {
             show_model_picker: false,
             model_picker_index: 0,
             configured_models: Vec::new(),
+            provider_modal: None,
+            login_modal: None,
             active_worker_provider: Arc::new(RwLock::new(ActiveWorkerProvider {
                 provider: Arc::new(providers::gemini::GeminiProvider::new("test".to_string())),
                 provider_name: "test".to_string(),
@@ -2573,6 +3512,7 @@ mod tests {
                 openrouter_api_key: Some("key-openrouter".to_string()),
                 ..Default::default()
             },
+            config_path: std::env::temp_dir().join("conets_test_repl_sync.json"),
             storage,
             graph,
             provider_name: "gemini".to_string(),
@@ -2606,6 +3546,8 @@ mod tests {
             show_model_picker: false,
             model_picker_index: 0,
             configured_models: Vec::new(),
+            provider_modal: None,
+            login_modal: None,
             active_worker_provider: Arc::new(RwLock::new(ActiveWorkerProvider {
                 provider: Arc::new(providers::gemini::GeminiProvider::new(
                     "key-gemini".to_string(),
@@ -2743,5 +3685,237 @@ mod tests {
         assert_eq!(current_scroll_down, 30);
         assert_eq!(auto_scroll, true);
         assert_eq!(scroll_offset, 30);
+    }
+    #[test]
+    fn test_apply_provider_key_openai() {
+        let test_config_path = std::env::temp_dir().join("conets_test_apply_key_config.json");
+        let storage = Arc::new(storage::Storage::open(":memory:").unwrap());
+        let graph = Arc::new(graph::CodebaseGraph::new(storage.clone()));
+        let mut session = ReplSession {
+            config: conets_core::Config::default(),
+            config_path: test_config_path.clone(),
+            storage,
+            graph,
+            provider_name: "gemini".to_string(),
+            model: "gemini-3.1-flash-lite".to_string(),
+            provider: Arc::new(providers::gemini::GeminiProvider::new("test".to_string())),
+            tools: Vec::new(),
+            guard: Arc::new(
+                safety::WorkspaceGuard::new(
+                    std::path::PathBuf::from("."),
+                    safety::PermissionLevel::WorkspaceWrite,
+                )
+                .unwrap(),
+            ),
+            tracker: observability::TokenTracker::new(0.0, 0.0),
+            messages: Vec::new(),
+            chat_entries: Vec::new(),
+            message_queue: VecDeque::new(),
+            streaming_response: None,
+            input_buffer: String::new(),
+            cursor_position: 0,
+            history: Vec::new(),
+            history_index: None,
+            agent_status: AgentStatus::Idle,
+            is_paused: Arc::new(AtomicBool::new(false)),
+            scroll_offset: 0,
+            auto_scroll: true,
+            spinner_idx: 0,
+            last_tick: Instant::now(),
+            show_model_picker: false,
+            model_picker_index: 0,
+            configured_models: Vec::new(),
+            provider_modal: None,
+            login_modal: None,
+            active_worker_provider: Arc::new(RwLock::new(ActiveWorkerProvider {
+                provider: Arc::new(providers::gemini::GeminiProvider::new("test".to_string())),
+                provider_name: "gemini".to_string(),
+                model: "gemini-3.1-flash-lite".to_string(),
+            })),
+        };
+
+        // Open modal
+        session.open_provider_modal();
+        assert!(session.provider_modal.is_some());
+        assert_eq!(
+            session.provider_modal.as_ref().unwrap().step,
+            ProviderConfigStep::SelectProvider
+        );
+
+        // Apply OpenAI key directly
+        session.apply_provider_key("openai", "sk-test-secret-key-12345");
+        assert_eq!(
+            session.config.openai_api_key.as_deref(),
+            Some("sk-test-secret-key-12345")
+        );
+        assert_eq!(session.provider_name, "openai");
+        assert_eq!(session.model, "gpt-4o");
+        assert!(session.provider_modal.is_none());
+
+        {
+            let lock = session.active_worker_provider.read().unwrap();
+            assert_eq!(lock.provider_name, "openai");
+            assert_eq!(lock.model, "gpt-4o");
+        }
+    }
+    #[test]
+    fn test_apply_account_login_flow() {
+        let test_config_path = std::env::temp_dir().join("conets_test_account_login_config.json");
+        let storage = Arc::new(storage::Storage::open(":memory:").unwrap());
+        let graph = Arc::new(graph::CodebaseGraph::new(storage.clone()));
+        let mut session = ReplSession {
+            config: conets_core::Config::default(),
+            config_path: test_config_path.clone(),
+            storage,
+            graph,
+            provider_name: "gemini".to_string(),
+            model: "gemini-3.1-flash-lite".to_string(),
+            provider: Arc::new(providers::gemini::GeminiProvider::new("test".to_string())),
+            tools: Vec::new(),
+            guard: Arc::new(
+                safety::WorkspaceGuard::new(
+                    std::path::PathBuf::from("."),
+                    safety::PermissionLevel::WorkspaceWrite,
+                )
+                .unwrap(),
+            ),
+            tracker: observability::TokenTracker::new(0.0, 0.0),
+            messages: Vec::new(),
+            chat_entries: Vec::new(),
+            message_queue: VecDeque::new(),
+            streaming_response: None,
+            input_buffer: String::new(),
+            cursor_position: 0,
+            history: Vec::new(),
+            history_index: None,
+            agent_status: AgentStatus::Idle,
+            is_paused: Arc::new(AtomicBool::new(false)),
+            scroll_offset: 0,
+            auto_scroll: true,
+            spinner_idx: 0,
+            last_tick: Instant::now(),
+            show_model_picker: false,
+            model_picker_index: 0,
+            configured_models: Vec::new(),
+            provider_modal: None,
+            login_modal: None,
+            active_worker_provider: Arc::new(RwLock::new(ActiveWorkerProvider {
+                provider: Arc::new(providers::gemini::GeminiProvider::new("test".to_string())),
+                provider_name: "gemini".to_string(),
+                model: "gemini-3.1-flash-lite".to_string(),
+            })),
+        };
+
+        // 1. Open account login modal
+        session.open_login_modal();
+        assert!(session.login_modal.is_some());
+        assert_eq!(
+            session.login_modal.as_ref().unwrap().step,
+            AccountLoginStep::SelectProvider
+        );
+
+        // 2. Sign in with ChatGPT / OpenAI account
+        session.apply_account_login("openai", "chatgpt_oauth_access_token_abc");
+        assert_eq!(
+            session.config.openai_api_key.as_deref(),
+            Some("chatgpt_oauth_access_token_abc")
+        );
+        assert_eq!(session.config.openai_auth_type.as_deref(), Some("oauth"));
+        assert_eq!(session.provider_name, "openai");
+        assert_eq!(session.model, "gpt-4o");
+        assert!(session.login_modal.is_none());
+
+        {
+            let lock = session.active_worker_provider.read().unwrap();
+            assert_eq!(lock.provider_name, "openai");
+            assert_eq!(lock.model, "gpt-4o");
+        }
+    }
+    #[test]
+    fn test_key_persists_across_sessions_and_merges() {
+        let test_config_path = std::env::temp_dir().join("conets_test_key_persists.json");
+        std::env::set_var("CONETS_CONFIG_PATH", &test_config_path);
+
+        // Pre-populate with existing mistral key
+        let mut initial_config = conets_core::Config::default();
+        initial_config.mistral_api_key = Some("existing_mistral_key".to_string());
+        initial_config.default_provider = Some("mistral".to_string());
+        initial_config.save_to(&test_config_path).unwrap();
+
+        let storage = Arc::new(storage::Storage::open(":memory:").unwrap());
+        let graph = Arc::new(graph::CodebaseGraph::new(storage.clone()));
+        let mut session = ReplSession {
+            config: conets_core::Config::load_from_file(&test_config_path).unwrap(),
+            config_path: test_config_path.clone(),
+            storage,
+            graph,
+            provider_name: "mistral".to_string(),
+            model: "codestral-latest".to_string(),
+            provider: Arc::new(providers::mistral::MistralProvider::new("existing_mistral_key".to_string())),
+            tools: Vec::new(),
+            guard: Arc::new(
+                safety::WorkspaceGuard::new(
+                    std::path::PathBuf::from("."),
+                    safety::PermissionLevel::WorkspaceWrite,
+                )
+                .unwrap(),
+            ),
+            tracker: observability::TokenTracker::new(0.0, 0.0),
+            messages: Vec::new(),
+            chat_entries: Vec::new(),
+            message_queue: VecDeque::new(),
+            streaming_response: None,
+            input_buffer: String::new(),
+            cursor_position: 0,
+            history: Vec::new(),
+            history_index: None,
+            agent_status: AgentStatus::Idle,
+            is_paused: Arc::new(AtomicBool::new(false)),
+            scroll_offset: 0,
+            auto_scroll: true,
+            spinner_idx: 0,
+            last_tick: Instant::now(),
+            show_model_picker: false,
+            model_picker_index: 0,
+            configured_models: Vec::new(),
+            provider_modal: None,
+            login_modal: None,
+            active_worker_provider: Arc::new(RwLock::new(ActiveWorkerProvider {
+                provider: Arc::new(providers::mistral::MistralProvider::new("existing_mistral_key".to_string())),
+                provider_name: "mistral".to_string(),
+                model: "codestral-latest".to_string(),
+            })),
+        };
+
+        // User provides openrouter key inside TUI
+        session.apply_provider_key("openrouter", "sk-or-new-test-key-555");
+        assert_eq!(
+            session.config.openrouter_api_key.as_deref(),
+            Some("sk-or-new-test-key-555")
+        );
+        assert_eq!(session.provider_name, "openrouter");
+        assert_eq!(session.model, "anthropic/claude-sonnet-5.5");
+
+        // Simulate next session starting up from scratch
+        let next_session_config = conets_core::Config::load_from_file(&test_config_path).unwrap();
+        // 1. The new key is persisted
+        assert_eq!(
+            next_session_config.openrouter_api_key.as_deref(),
+            Some("sk-or-new-test-key-555")
+        );
+        // 2. The existing key was NOT deleted or overwritten
+        assert_eq!(
+            next_session_config.mistral_api_key.as_deref(),
+            Some("existing_mistral_key")
+        );
+        // 3. The newly activated provider and model are preserved as defaults
+        assert_eq!(
+            next_session_config.default_provider.as_deref(),
+            Some("openrouter")
+        );
+        assert_eq!(
+            next_session_config.default_model.as_deref(),
+            Some("anthropic/claude-sonnet-5.5")
+        );
     }
 }

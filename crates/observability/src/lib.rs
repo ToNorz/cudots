@@ -42,12 +42,20 @@ impl TokenTracker {
 
     pub fn for_model(model: &str) -> Self {
         // Approximate standard pricing per 1M tokens (USD)
-        let (input_rate, output_rate) = if model.contains("flash-lite") {
-            (0.075, 0.30)
+        let (input_rate, output_rate) = if model.contains("o1") {
+            (15.00, 60.00)
+        } else if model.contains("o3-mini") {
+            (1.10, 4.40)
+        } else if model.contains("gpt-4o-mini") || model.contains("flash-lite") {
+            (0.15, 0.60)
+        } else if model.contains("gpt-4o")
+            || model.contains("sonnet")
+            || model.contains("pro")
+            || model.contains("large")
+        {
+            (2.50, 10.00)
         } else if model.contains("flash") {
             (0.15, 0.60)
-        } else if model.contains("pro") || model.contains("sonnet") || model.contains("large") {
-            (3.00, 15.00)
         } else {
             (0.20, 0.80)
         };

@@ -1,6 +1,12 @@
 pub mod gemini;
 pub mod mistral;
+pub mod openai;
 pub mod openrouter;
+
+pub use gemini::GeminiProvider;
+pub use mistral::MistralProvider;
+pub use openai::OpenAIProvider;
+pub use openrouter::OpenRouterProvider;
 
 use conets_core::errors::ConetsError;
 use serde::{Deserialize, Serialize};

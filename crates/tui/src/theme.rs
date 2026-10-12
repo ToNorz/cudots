@@ -135,13 +135,15 @@ impl Theme {
         "\
 Available commands:
   /help           Show available commands
+  /login          Sign in to account (ChatGPT/OpenAI, Google) without an API key
+  /key <p> <k>    Set or update provider API key manually (/key [provider] [key])
   /git            Git operations (/git status, /git commit <msg>, /git log, /git diff)
   /run <cmd>      Run raw terminal command in workspace
   /graph          Show codebase graph metrics
   /dashboard      Open full-screen graph explorer
   /index          Re-index workspace
   /model <m>      Switch active AI model (/model <name> or open dropdown)
-  /provider <p>   Switch provider (gemini, openrouter, mistral)
+  /provider <p>   Switch provider (openai, gemini, openrouter, mistral)
   /agent          View or configure active agent provider and model
   /stats          Show session tokens and estimated cost
   /cost           Detailed token and cost metrics

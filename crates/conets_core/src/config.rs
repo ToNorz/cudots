@@ -6,6 +6,9 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct Config {
     pub gemini_api_key: Option<String>,
+    pub openai_api_key: Option<String>,
+    #[serde(default)]
+    pub openai_auth_type: Option<String>,
     pub openrouter_api_key: Option<String>,
     pub mistral_api_key: Option<String>,
     pub default_provider: Option<String>,
@@ -26,17 +29,53 @@ pub struct Config {
 
 impl Config {
     pub fn default_config_path() -> PathBuf {
-        if let Ok(custom) = std::env::var("CONETS_CONFIG_PATH") {
-            return PathBuf::from(custom);
+        #[cfg(test)]
+        {
+            if let Ok(custom) = std::env::var("CONETS_CONFIG_PATH") {
+                return PathBuf::from(custom);
+            }
+            if let Ok(custom) = std::env::var("CUNETS_CONFIG_PATH") {
+                return PathBuf::from(custom);
+            }
+            return std::env::temp_dir().join("conets_test_default_config.json");
         }
 
-        if let Ok(home) = std::env::var("HOME") {
-            PathBuf::from(home)
-                .join(".config")
-                .join("conets")
-                .join("config.json")
-        } else {
-            PathBuf::from(".conets").join("config.json")
+        #[cfg(not(test))]
+        {
+            if let Ok(custom) = std::env::var("CONETS_CONFIG_PATH") {
+                return PathBuf::from(custom);
+            }
+            if let Ok(custom) = std::env::var("CUNETS_CONFIG_PATH") {
+                return PathBuf::from(custom);
+            }
+
+            if let Ok(home) = std::env::var("HOME") {
+                let cunets_path = PathBuf::from(&home)
+                    .join(".config")
+                    .join("cunets")
+                    .join("config.json");
+                if cunets_path.exists() {
+                    return cunets_path;
+                }
+                let conets_path = PathBuf::from(&home)
+                    .join(".config")
+                    .join("conets")
+                    .join("config.json");
+                if conets_path.exists() {
+                    return conets_path;
+                }
+                // If neither file exists yet, check directory preference
+                let conets_dir = PathBuf::from(&home).join(".config").join("conets");
+                if conets_dir.exists() {
+                    conets_path
+                } else {
+                    cunets_path
+                }
+            } else if Path::new(".cunets/config.json").exists() {
+                PathBuf::from(".cunets").join("config.json")
+            } else {
+                PathBuf::from(".conets").join("config.json")
+            }
         }
     }
 
@@ -47,6 +86,15 @@ impl Config {
         if let Ok(key) = std::env::var("GEMINI_API_KEY") {
             if !key.trim().is_empty() {
                 cfg.gemini_api_key = Some(key);
+            }
+        }
+        if let Ok(key) = std::env::var("OPENAI_API_KEY")
+            .or_else(|_| std::env::var("CHATGPT_API_KEY"))
+            .or_else(|_| std::env::var("OPENAI_ACCESS_TOKEN"))
+            .or_else(|_| std::env::var("CHATGPT_ACCESS_TOKEN"))
+        {
+            if !key.trim().is_empty() {
+                cfg.openai_api_key = Some(key);
             }
         }
         if let Ok(key) = std::env::var("OPENROUTER_API_KEY") {
@@ -128,7 +176,59 @@ impl Config {
             })?;
         }
 
-        let json = serde_json::to_string_pretty(self)
+        // If a file already exists on disk, merge existing non-empty values
+        // so that saving a partially initialized config never wipes existing keys!
+        let to_save = if path.exists() {
+            if let Ok(existing) = Self::load_from_file(path) {
+                let mut merged = existing;
+                if self.gemini_api_key.is_some() {
+                    merged.gemini_api_key = self.gemini_api_key.clone();
+                }
+                if self.openai_api_key.is_some() {
+                    merged.openai_api_key = self.openai_api_key.clone();
+                }
+                if self.openai_auth_type.is_some() {
+                    merged.openai_auth_type = self.openai_auth_type.clone();
+                }
+                if self.openrouter_api_key.is_some() {
+                    merged.openrouter_api_key = self.openrouter_api_key.clone();
+                }
+                if self.mistral_api_key.is_some() {
+                    merged.mistral_api_key = self.mistral_api_key.clone();
+                }
+                if self.default_provider.is_some() {
+                    merged.default_provider = self.default_provider.clone();
+                }
+                if self.default_model.is_some() {
+                    merged.default_model = self.default_model.clone();
+                }
+                if self.verification_enabled.is_some() {
+                    merged.verification_enabled = self.verification_enabled;
+                }
+                if self.verification_max_repair_rounds.is_some() {
+                    merged.verification_max_repair_rounds = self.verification_max_repair_rounds;
+                }
+                if self.verification_timeout_secs.is_some() {
+                    merged.verification_timeout_secs = self.verification_timeout_secs;
+                }
+                if self.verification_total_timeout_secs.is_some() {
+                    merged.verification_total_timeout_secs = self.verification_total_timeout_secs;
+                }
+                if self.verification_sandbox_mode.is_some() {
+                    merged.verification_sandbox_mode = self.verification_sandbox_mode.clone();
+                }
+                if self.verification_network_enabled.is_some() {
+                    merged.verification_network_enabled = self.verification_network_enabled;
+                }
+                merged
+            } else {
+                self.clone()
+            }
+        } else {
+            self.clone()
+        };
+
+        let json = serde_json::to_string_pretty(&to_save)
             .map_err(|e| ConetsError::ConfigError(format!("Serialization error: {}", e)))?;
 
         fs::write(path, json).map_err(|e| {
@@ -148,62 +248,107 @@ impl Config {
         Ok(())
     }
 
-    pub fn set_key(&mut self, provider: &str, key: String) -> Result<(), ConetsError> {
+    pub fn set_key_to(
+        &mut self,
+        path: &Path,
+        provider: &str,
+        key: String,
+    ) -> Result<(), ConetsError> {
         match provider.to_lowercase().as_str() {
             "gemini" => self.gemini_api_key = Some(key),
+            "openai" | "chatgpt" => self.openai_api_key = Some(key),
             "openrouter" => self.openrouter_api_key = Some(key),
             "mistral" => self.mistral_api_key = Some(key),
-            other => {
+            _ => {
                 return Err(ConetsError::ConfigError(format!(
-                    "Unsupported provider '{}'. Supported: gemini, openrouter, mistral",
-                    other
-                )));
+                    "Unsupported provider: {}. Supported providers are gemini, openai, openrouter, mistral",
+                    provider
+                )))
             }
         }
-        self.save()
+        self.save_to(path)
+    }
+
+    pub fn set_key(&mut self, provider: &str, key: String) -> Result<(), ConetsError> {
+        self.set_key_to(&Self::default_config_path(), provider, key)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tempfile::NamedTempFile;
 
     #[test]
     fn test_config_save_and_load() {
-        let temp_dir = tempfile::tempdir().unwrap();
-        let config_path = temp_dir.path().join("config.json");
+        let file = NamedTempFile::new().unwrap();
+        let path = file.path();
 
-        let config = Config {
-            gemini_api_key: Some("test_gemini_key".to_string()),
-            default_provider: Some("gemini".to_string()),
-            verification_enabled: Some(true),
-            verification_max_repair_rounds: Some(3),
-            ..Default::default()
-        };
+        let mut config = Config::default();
+        config.gemini_api_key = Some("test_gemini_key".to_string());
+        config.openai_api_key = Some("test_openai_key".to_string());
+        config.default_provider = Some("gemini".to_string());
+        config.default_model = Some("gemini-2.5-flash".to_string());
 
-        config.save_to(&config_path).unwrap();
+        config.save_to(path).unwrap();
 
-        let loaded = Config::load_from_file(&config_path).unwrap();
-        assert_eq!(loaded.gemini_api_key.as_deref(), Some("test_gemini_key"));
-        assert_eq!(loaded.default_provider.as_deref(), Some("gemini"));
-        assert_eq!(loaded.verification_enabled, Some(true));
-        assert_eq!(loaded.verification_max_repair_rounds, Some(3));
+        let loaded = Config::load_from_file(path).unwrap();
+        assert_eq!(loaded.gemini_api_key, Some("test_gemini_key".to_string()));
+        assert_eq!(loaded.openai_api_key, Some("test_openai_key".to_string()));
+        assert_eq!(loaded.default_provider, Some("gemini".to_string()));
+        assert_eq!(loaded.default_model, Some("gemini-2.5-flash".to_string()));
     }
 
     #[test]
     fn test_config_set_key() {
-        let temp_dir = tempfile::tempdir().unwrap();
-        let config_path = temp_dir.path().join("config.json");
-        std::env::set_var("CONETS_CONFIG_PATH", &config_path);
+        let file = NamedTempFile::new().unwrap();
+        let path = file.path();
 
         let mut config = Config::default();
         config
-            .set_key("openrouter", "sk-or-v1-123".to_string())
+            .set_key_to(path, "gemini", "my_key".to_string())
             .unwrap();
 
-        let loaded = Config::load_from_file(&config_path).unwrap();
-        assert_eq!(loaded.openrouter_api_key.as_deref(), Some("sk-or-v1-123"));
+        assert_eq!(config.gemini_api_key, Some("my_key".to_string()));
 
-        std::env::remove_var("CONETS_CONFIG_PATH");
+        config
+            .set_key_to(path, "openai", "my_openai_key".to_string())
+            .unwrap();
+        assert_eq!(config.openai_api_key, Some("my_openai_key".to_string()));
+
+        assert!(config
+            .set_key_to(path, "invalid_prov", "key".to_string())
+            .is_err());
+    }
+
+    #[test]
+    fn test_config_save_merges_without_wiping() {
+        let file = NamedTempFile::new().unwrap();
+        let path = file.path();
+
+        // 1. Initial config with mistral and openai
+        let mut initial = Config::default();
+        initial.mistral_api_key = Some("initial_mistral_key".to_string());
+        initial.openai_api_key = Some("initial_openai_key".to_string());
+        initial.default_provider = Some("mistral".to_string());
+        initial.save_to(path).unwrap();
+
+        // 2. Separate session sets openrouter key without knowing mistral or openai keys
+        let mut second = Config::default();
+        second.openrouter_api_key = Some("new_openrouter_key".to_string());
+        second.save_to(path).unwrap();
+
+        // 3. Load merged config: all keys should still exist!
+        let loaded = Config::load_from_file(path).unwrap();
+        assert_eq!(
+            loaded.mistral_api_key.as_deref(),
+            Some("initial_mistral_key")
+        );
+        assert_eq!(loaded.openai_api_key.as_deref(), Some("initial_openai_key"));
+        assert_eq!(
+            loaded.openrouter_api_key.as_deref(),
+            Some("new_openrouter_key")
+        );
+        assert_eq!(loaded.default_provider.as_deref(), Some("mistral"));
     }
 }
