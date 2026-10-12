@@ -52,7 +52,10 @@ impl Provider for MistralProvider {
         }
     }
 
-    async fn complete(&self, request: CompletionRequest) -> Result<CompletionResponse, ConetsError> {
+    async fn complete(
+        &self,
+        request: CompletionRequest,
+    ) -> Result<CompletionResponse, ConetsError> {
         let messages = convert_messages_to_chat_messages(request.messages);
         let tools = if request.tools.is_empty() {
             None
@@ -93,7 +96,10 @@ impl Provider for MistralProvider {
 
         if !res.status().is_success() {
             let text = res.text().await.unwrap_or_default();
-            return Err(ConetsError::ProviderError(format!("Mistral API error: {}", text)));
+            return Err(ConetsError::ProviderError(format!(
+                "Mistral API error: {}",
+                text
+            )));
         }
 
         let data: ChatResponse = res
@@ -117,7 +123,10 @@ impl Provider for MistralProvider {
 
         if !res.status().is_success() {
             let text = res.text().await.unwrap_or_default();
-            return Err(ConetsError::ProviderError(format!("Mistral ListModels error: {}", text)));
+            return Err(ConetsError::ProviderError(format!(
+                "Mistral ListModels error: {}",
+                text
+            )));
         }
 
         let data: MistralModelsResp = res

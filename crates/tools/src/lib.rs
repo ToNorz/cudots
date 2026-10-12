@@ -190,6 +190,14 @@ impl Tool for SearchCodeTool {
 
         for entry in walkdir::WalkDir::new(workspace_path)
             .into_iter()
+            .filter_entry(|e| {
+                let name = e.file_name().to_string_lossy();
+                name != "target"
+                    && name != ".git"
+                    && name != "node_modules"
+                    && !name.starts_with(".cunets")
+                    && !name.starts_with(".conets")
+            })
             .filter_map(|e| e.ok())
         {
             let path = entry.path();

@@ -1,8 +1,6 @@
 use providers::{
     gemini::{build_gemini_request, parse_gemini_response, GeminiResponse},
-    openrouter::{
-        convert_messages_to_chat_messages, parse_chat_response, ChatResponse,
-    },
+    openrouter::{convert_messages_to_chat_messages, parse_chat_response, ChatResponse},
     CompletionRequest, FinishReason, Message, Role, ToolCall, ToolDefinition, ToolResult,
 };
 
@@ -123,7 +121,10 @@ fn test_gemini_response_parsing_text() {
     let parsed = parse_gemini_response(resp_data, "test-id").unwrap();
 
     assert_eq!(parsed.finish_reason, FinishReason::Stop);
-    assert_eq!(parsed.content, Some("Files listed successfully.".to_string()));
+    assert_eq!(
+        parsed.content,
+        Some("Files listed successfully.".to_string())
+    );
     assert!(parsed.tool_calls.is_empty());
     assert_eq!(parsed.usage.input_tokens, 150);
 }
@@ -164,7 +165,10 @@ fn test_openrouter_message_conversion() {
     assert_eq!(chat_msgs.len(), 3);
     assert_eq!(chat_msgs[0].role, "user");
     assert_eq!(chat_msgs[1].role, "assistant");
-    assert_eq!(chat_msgs[1].tool_calls.as_ref().unwrap()[0].id, "call_abc123");
+    assert_eq!(
+        chat_msgs[1].tool_calls.as_ref().unwrap()[0].id,
+        "call_abc123"
+    );
     assert_eq!(chat_msgs[2].role, "tool");
     assert_eq!(chat_msgs[2].tool_call_id.as_deref(), Some("call_abc123"));
 }

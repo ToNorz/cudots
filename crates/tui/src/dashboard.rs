@@ -125,8 +125,7 @@ fn ui(f: &mut Frame, app: &mut App) {
         Span::styled(
             " CUNETS ",
             Style::default()
-                .fg(Theme::DARK_BG)
-                .bg(Theme::PRIMARY)
+                .fg(Theme::PRIMARY_DARK)
                 .add_modifier(Modifier::BOLD),
         ),
         Span::styled(" | ", Style::default().fg(Theme::BORDER)),
@@ -181,12 +180,12 @@ fn ui(f: &mut Frame, app: &mut App) {
                 .borders(Borders::ALL)
                 .border_type(BorderType::Rounded)
                 .border_style(Style::default().fg(Theme::BORDER))
-                .style(Style::default().bg(Theme::PANEL_BG)),
+                .style(Style::default().bg(Theme::DARK_BG)),
         )
         .highlight_style(
             Style::default()
-                .bg(Theme::SURFACE)
-                .fg(Theme::PRIMARY_LIGHT)
+                .bg(Theme::HOVER_BG)
+                .fg(Theme::TEXT_BRIGHT)
                 .add_modifier(Modifier::BOLD),
         )
         .highlight_symbol("> ");
@@ -254,13 +253,7 @@ fn ui(f: &mut Frame, app: &mut App) {
                 lines.push(Line::from(vec![
                     Span::styled("  <- ", Style::default().fg(Theme::PRIMARY_MUTED)),
                     Span::styled(
-                        format!(
-                            "{} ({}) at {}:{:?}",
-                            c.name,
-                            c.kind,
-                            c.path,
-                            c.start_line
-                        ),
+                        format!("{} ({}) at {}:{:?}", c.name, c.kind, c.path, c.start_line),
                         Style::default().fg(Theme::TEXT_MAIN),
                     ),
                 ]));
@@ -285,13 +278,7 @@ fn ui(f: &mut Frame, app: &mut App) {
                 lines.push(Line::from(vec![
                     Span::styled("  -> ", Style::default().fg(Theme::INFO)),
                     Span::styled(
-                        format!(
-                            "{} ({}) at {}:{:?}",
-                            c.name,
-                            c.kind,
-                            c.path,
-                            c.start_line
-                        ),
+                        format!("{} ({}) at {}:{:?}", c.name, c.kind, c.path, c.start_line),
                         Style::default().fg(Theme::TEXT_MAIN),
                     ),
                 ]));
@@ -338,7 +325,7 @@ fn ui(f: &mut Frame, app: &mut App) {
                 .borders(Borders::ALL)
                 .border_type(BorderType::Rounded)
                 .border_style(Style::default().fg(Theme::BORDER))
-                .style(Style::default().bg(Theme::PANEL_BG)),
+                .style(Style::default().bg(Theme::DARK_BG)),
         )
         .wrap(Wrap { trim: true });
 
@@ -348,12 +335,12 @@ fn ui(f: &mut Frame, app: &mut App) {
     let footer = Paragraph::new(Line::from(vec![
         Span::styled(
             " [Up/k] Up | [Down/j] Down ",
-            Style::default().fg(Theme::TEXT_MAIN).bg(Theme::SURFACE),
+            Style::default().fg(Theme::TEXT_MUTED),
         ),
         Span::raw("  "),
         Span::styled(
             " [q/Esc] Exit Dashboard ",
-            Style::default().fg(Theme::TEXT_MAIN).bg(Theme::SURFACE),
+            Style::default().fg(Theme::TEXT_MUTED),
         ),
     ]))
     .block(

@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
+unicode-width = "0.2"
 conets_core = { path = "../conets_core" }
 agent = { path = "../agent" }
 providers = { path = "../providers" }

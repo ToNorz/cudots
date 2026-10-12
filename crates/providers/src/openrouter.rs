@@ -195,7 +195,10 @@ pub fn parse_chat_response(
     default_id: &str,
 ) -> Result<CompletionResponse, ConetsError> {
     if let Some(err) = data.error {
-        return Err(ConetsError::ProviderError(format!("API error: {}", err.message)));
+        return Err(ConetsError::ProviderError(format!(
+            "API error: {}",
+            err.message
+        )));
     }
 
     let mut choices = data.choices.unwrap_or_default();
@@ -238,8 +241,16 @@ pub fn parse_chat_response(
     };
 
     let usage = UsageMetrics {
-        input_tokens: data.usage.as_ref().and_then(|u| u.prompt_tokens).unwrap_or(0),
-        output_tokens: data.usage.as_ref().and_then(|u| u.completion_tokens).unwrap_or(0),
+        input_tokens: data
+            .usage
+            .as_ref()
+            .and_then(|u| u.prompt_tokens)
+            .unwrap_or(0),
+        output_tokens: data
+            .usage
+            .as_ref()
+            .and_then(|u| u.completion_tokens)
+            .unwrap_or(0),
         cached_tokens: None,
         total_cost_estimate: None,
     };
@@ -276,7 +287,10 @@ impl Provider for OpenRouterProvider {
         }
     }
 
-    async fn complete(&self, request: CompletionRequest) -> Result<CompletionResponse, ConetsError> {
+    async fn complete(
+        &self,
+        request: CompletionRequest,
+    ) -> Result<CompletionResponse, ConetsError> {
         let messages = convert_messages_to_chat_messages(request.messages);
         let tools = if request.tools.is_empty() {
             None
@@ -361,7 +375,10 @@ impl Provider for OpenRouterProvider {
 
         if !res.status().is_success() {
             let text = res.text().await.unwrap_or_default();
-            return Err(ConetsError::ProviderError(format!("OpenRouter ListModels error: {}", text)));
+            return Err(ConetsError::ProviderError(format!(
+                "OpenRouter ListModels error: {}",
+                text
+            )));
         }
 
         let data: OpenRouterModelsResp = res

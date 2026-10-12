@@ -250,8 +250,7 @@ impl ContextPipeline {
                             score: 1.0,
                             reason: format!(
                                 "Symbol definition for '{}' ({})",
-                                node.name,
-                                node.kind
+                                node.name, node.kind
                             ),
                         });
                     }

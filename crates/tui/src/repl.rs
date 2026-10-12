@@ -22,8 +22,8 @@ use ratatui::{
     style::{Modifier, Style},
     text::{Line, Span},
     widgets::{
-        Block, BorderType, Borders, Clear, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState,
-        Wrap,
+        Block, BorderType, Borders, Clear, Paragraph, Scrollbar, ScrollbarOrientation,
+        ScrollbarState,
     },
     Frame, Terminal,
 };
@@ -672,7 +672,9 @@ impl ReplSession {
                     return Ok(false);
                 }
                 KeyCode::Enter => {
-                    if let Some(chosen) = self.configured_models.get(self.model_picker_index).cloned() {
+                    if let Some(chosen) =
+                        self.configured_models.get(self.model_picker_index).cloned()
+                    {
                         self.switch_to_model(&chosen);
                     }
                     self.show_model_picker = false;
@@ -731,29 +733,46 @@ impl ReplSession {
         match key.code {
             KeyCode::PageUp => {
                 self.auto_scroll = false;
-                self.scroll_offset = self.scroll_offset.saturating_sub(8);
+                self.scroll_offset = self.scroll_offset.saturating_sub(10);
+                return Ok(false);
             }
             KeyCode::PageDown => {
-                self.scroll_offset = self.scroll_offset.saturating_add(8);
+                self.scroll_offset = self.scroll_offset.saturating_add(10);
+                return Ok(false);
             }
             KeyCode::F(2) => {
                 self.toggle_model_picker();
                 return Ok(false);
             }
-            KeyCode::Home if key.modifiers.contains(KeyModifiers::SHIFT) => {
+            KeyCode::Home
+                if key.modifiers.contains(KeyModifiers::SHIFT)
+                    || key.modifiers.contains(KeyModifiers::CONTROL) =>
+            {
                 self.auto_scroll = false;
                 self.scroll_offset = 0;
+                return Ok(false);
             }
-            KeyCode::End if key.modifiers.contains(KeyModifiers::SHIFT) => {
-                self.auto_scroll = true;
+            KeyCode::End
+                if key.modifiers.contains(KeyModifiers::SHIFT)
+                    || key.modifiers.contains(KeyModifiers::CONTROL) =>
+            {
                 self.scroll_to_bottom();
+                return Ok(false);
             }
-            KeyCode::Up if key.modifiers.contains(KeyModifiers::ALT) => {
+            KeyCode::Up
+                if key.modifiers.contains(KeyModifiers::ALT)
+                    || key.modifiers.contains(KeyModifiers::SHIFT) =>
+            {
                 self.auto_scroll = false;
-                self.scroll_offset = self.scroll_offset.saturating_sub(2);
+                self.scroll_offset = self.scroll_offset.saturating_sub(3);
+                return Ok(false);
             }
-            KeyCode::Down if key.modifiers.contains(KeyModifiers::ALT) => {
-                self.scroll_offset = self.scroll_offset.saturating_add(2);
+            KeyCode::Down
+                if key.modifiers.contains(KeyModifiers::ALT)
+                    || key.modifiers.contains(KeyModifiers::SHIFT) =>
+            {
+                self.scroll_offset = self.scroll_offset.saturating_add(3);
+                return Ok(false);
             }
 
             // Tab Completion for Slash Commands
@@ -808,7 +827,8 @@ impl ReplSession {
                     let (curr_line, curr_col, line_starts) = self.cursor_to_line_col();
                     if curr_line > 0 {
                         let prev_line_start = line_starts[curr_line - 1];
-                        let prev_line_len = line_starts[curr_line].saturating_sub(prev_line_start + 1);
+                        let prev_line_len =
+                            line_starts[curr_line].saturating_sub(prev_line_start + 1);
                         let target_col = curr_col.min(prev_line_len);
                         self.cursor_position = prev_line_start + target_col;
                         return Ok(false);
@@ -962,24 +982,21 @@ impl ReplSession {
 
     fn switch_to_model(&mut self, chosen: &crate::model_picker::ModelOption) {
         if chosen.provider != self.provider_name {
-            let new_provider_res: Option<Arc<dyn Provider>> = match chosen.provider.as_str() {
-                "gemini" => self
-                    .config
-                    .gemini_api_key
-                    .as_ref()
-                    .map(|key| Arc::new(GeminiProvider::new(key.clone())) as Arc<dyn Provider>),
-                "openrouter" => self
-                    .config
-                    .openrouter_api_key
-                    .as_ref()
-                    .map(|key| Arc::new(OpenRouterProvider::new(key.clone())) as Arc<dyn Provider>),
-                "mistral" => self
-                    .config
-                    .mistral_api_key
-                    .as_ref()
-                    .map(|key| Arc::new(MistralProvider::new(key.clone())) as Arc<dyn Provider>),
-                _ => None,
-            };
+            let new_provider_res: Option<Arc<dyn Provider>> =
+                match chosen.provider.as_str() {
+                    "gemini" => {
+                        self.config.gemini_api_key.as_ref().map(|key| {
+                            Arc::new(GeminiProvider::new(key.clone())) as Arc<dyn Provider>
+                        })
+                    }
+                    "openrouter" => self.config.openrouter_api_key.as_ref().map(|key| {
+                        Arc::new(OpenRouterProvider::new(key.clone())) as Arc<dyn Provider>
+                    }),
+                    "mistral" => self.config.mistral_api_key.as_ref().map(|key| {
+                        Arc::new(MistralProvider::new(key.clone())) as Arc<dyn Provider>
+                    }),
+                    _ => None,
+                };
 
             let Some(new_p) = new_provider_res else {
                 self.chat_entries.push(ChatEntry {
@@ -1231,7 +1248,11 @@ impl ReplSession {
                             if let Some(key) = &self.config.gemini_api_key {
                                 let prov = Arc::new(GeminiProvider::new(key.clone()));
                                 let model = "gemini-3.1-flash-lite".to_string();
-                                self.update_active_provider_and_model(prov, "gemini".to_string(), model);
+                                self.update_active_provider_and_model(
+                                    prov,
+                                    "gemini".to_string(),
+                                    model,
+                                );
                                 self.chat_entries.push(ChatEntry {
                                     entry_type: EntryType::System,
                                     content: format!("Switched to Gemini ({})", self.model),
@@ -1249,7 +1270,11 @@ impl ReplSession {
                             if let Some(key) = &self.config.openrouter_api_key {
                                 let prov = Arc::new(OpenRouterProvider::new(key.clone()));
                                 let model = "anthropic/claude-sonnet-5.5".to_string();
-                                self.update_active_provider_and_model(prov, "openrouter".to_string(), model);
+                                self.update_active_provider_and_model(
+                                    prov,
+                                    "openrouter".to_string(),
+                                    model,
+                                );
                                 self.chat_entries.push(ChatEntry {
                                     entry_type: EntryType::System,
                                     content: format!("Switched to OpenRouter ({})", self.model),
@@ -1267,7 +1292,11 @@ impl ReplSession {
                             if let Some(key) = &self.config.mistral_api_key {
                                 let prov = Arc::new(MistralProvider::new(key.clone()));
                                 let model = "codestral-latest".to_string();
-                                self.update_active_provider_and_model(prov, "mistral".to_string(), model);
+                                self.update_active_provider_and_model(
+                                    prov,
+                                    "mistral".to_string(),
+                                    model,
+                                );
                                 self.chat_entries.push(ChatEntry {
                                     entry_type: EntryType::System,
                                     content: format!("Switched to Mistral ({})", self.model),
@@ -1332,7 +1361,11 @@ impl ReplSession {
                             if let Some(key) = &self.config.gemini_api_key {
                                 let prov = Arc::new(GeminiProvider::new(key.clone()));
                                 let model = "gemini-3.1-flash-lite".to_string();
-                                self.update_active_provider_and_model(prov, "gemini".to_string(), model);
+                                self.update_active_provider_and_model(
+                                    prov,
+                                    "gemini".to_string(),
+                                    model,
+                                );
                                 self.chat_entries.push(ChatEntry {
                                     entry_type: EntryType::System,
                                     content: format!("Switched to Gemini ({})", self.model),
@@ -1350,7 +1383,11 @@ impl ReplSession {
                             if let Some(key) = &self.config.openrouter_api_key {
                                 let prov = Arc::new(OpenRouterProvider::new(key.clone()));
                                 let model = "anthropic/claude-sonnet-5.5".to_string();
-                                self.update_active_provider_and_model(prov, "openrouter".to_string(), model);
+                                self.update_active_provider_and_model(
+                                    prov,
+                                    "openrouter".to_string(),
+                                    model,
+                                );
                                 self.chat_entries.push(ChatEntry {
                                     entry_type: EntryType::System,
                                     content: format!("Switched to OpenRouter ({})", self.model),
@@ -1368,7 +1405,11 @@ impl ReplSession {
                             if let Some(key) = &self.config.mistral_api_key {
                                 let prov = Arc::new(MistralProvider::new(key.clone()));
                                 let model = "codestral-latest".to_string();
-                                self.update_active_provider_and_model(prov, "mistral".to_string(), model);
+                                self.update_active_provider_and_model(
+                                    prov,
+                                    "mistral".to_string(),
+                                    model,
+                                );
                                 self.chat_entries.push(ChatEntry {
                                     entry_type: EntryType::System,
                                     content: format!("Switched to Mistral ({})", self.model),
@@ -1435,15 +1476,32 @@ impl ReplSession {
                                 });
                             } else {
                                 let commit_msg = parts[2..].join(" ");
-                                match verification::Verifier::git_commit(Path::new("."), &commit_msg, None, true).await {
+                                match verification::Verifier::git_commit(
+                                    Path::new("."),
+                                    &commit_msg,
+                                    None,
+                                    true,
+                                )
+                                .await
+                                {
                                     Ok(out) => {
                                         let content = if out.success {
-                                            format!("[done] Committed successfully:\n{}", out.stdout)
+                                            format!(
+                                                "[done] Committed successfully:\n{}",
+                                                out.stdout
+                                            )
                                         } else {
-                                            format!("Git commit failed (exit code {:?}):\n{}", out.exit_code, out.stderr)
+                                            format!(
+                                                "Git commit failed (exit code {:?}):\n{}",
+                                                out.exit_code, out.stderr
+                                            )
                                         };
                                         self.chat_entries.push(ChatEntry {
-                                            entry_type: if out.success { EntryType::System } else { EntryType::Error },
+                                            entry_type: if out.success {
+                                                EntryType::System
+                                            } else {
+                                                EntryType::Error
+                                            },
                                             content,
                                             timestamp: current_timestamp(),
                                         });
@@ -1459,12 +1517,18 @@ impl ReplSession {
                             }
                         }
                         "log" => {
-                            let count = parts.get(2).and_then(|c| c.parse::<usize>().ok()).unwrap_or(5);
+                            let count = parts
+                                .get(2)
+                                .and_then(|c| c.parse::<usize>().ok())
+                                .unwrap_or(5);
                             match verification::Verifier::git_log(Path::new("."), count).await {
                                 Ok(out) => {
                                     self.chat_entries.push(ChatEntry {
                                         entry_type: EntryType::System,
-                                        content: format!("Git Log (last {}):\n{}", count, out.stdout),
+                                        content: format!(
+                                            "Git Log (last {}):\n{}",
+                                            count, out.stdout
+                                        ),
                                         timestamp: current_timestamp(),
                                     });
                                 }
@@ -1503,11 +1567,21 @@ impl ReplSession {
                         }
                         other => {
                             let raw_cmd = format!("git {}", parts[1..].join(" "));
-                            match verification::Verifier::run_shell_command(Path::new("."), &raw_cmd, 30).await {
+                            match verification::Verifier::run_shell_command(
+                                Path::new("."),
+                                &raw_cmd,
+                                30,
+                            )
+                            .await
+                            {
                                 Ok(out) => {
                                     let content = if out.success { out.stdout } else { out.stderr };
                                     self.chat_entries.push(ChatEntry {
-                                        entry_type: if out.success { EntryType::System } else { EntryType::Error },
+                                        entry_type: if out.success {
+                                            EntryType::System
+                                        } else {
+                                            EntryType::Error
+                                        },
                                         content,
                                         timestamp: current_timestamp(),
                                     });
@@ -1528,16 +1602,27 @@ impl ReplSession {
                 if parts.len() < 2 {
                     self.chat_entries.push(ChatEntry {
                         entry_type: EntryType::System,
-                        content: "Usage: /run <command> (e.g. /run cargo check, /run git status)".to_string(),
+                        content: "Usage: /run <command> (e.g. /run cargo check, /run git status)"
+                            .to_string(),
                         timestamp: current_timestamp(),
                     });
                 } else {
                     let raw_cmd = parts[1..].join(" ");
-                    match verification::Verifier::run_shell_command(Path::new("."), &raw_cmd, 60).await {
+                    match verification::Verifier::run_shell_command(Path::new("."), &raw_cmd, 60)
+                        .await
+                    {
                         Ok(out) => {
-                            let text = if out.stdout.is_empty() { out.stderr } else { out.stdout };
+                            let text = if out.stdout.is_empty() {
+                                out.stderr
+                            } else {
+                                out.stdout
+                            };
                             self.chat_entries.push(ChatEntry {
-                                entry_type: if out.success { EntryType::System } else { EntryType::Error },
+                                entry_type: if out.success {
+                                    EntryType::System
+                                } else {
+                                    EntryType::Error
+                                },
                                 content: format!("$ {}\n{}", raw_cmd, text),
                                 timestamp: current_timestamp(),
                             });
@@ -1670,7 +1755,7 @@ impl ReplSession {
                 AgentStatus::Idle => Span::styled(
                     " [IDLE] ",
                     Style::default()
-                        .fg(Theme::SUCCESS)
+                        .fg(Theme::TEXT_DIM)
                         .add_modifier(Modifier::BOLD),
                 ),
                 AgentStatus::Reasoning => {
@@ -1678,7 +1763,7 @@ impl ReplSession {
                     Span::styled(
                         format!(" [{}] THINKING ", frame_str),
                         Style::default()
-                            .fg(Theme::PRIMARY)
+                            .fg(Theme::PRIMARY_DARK)
                             .add_modifier(Modifier::BOLD),
                     )
                 }
@@ -1687,7 +1772,7 @@ impl ReplSession {
                     Span::styled(
                         format!(" [{}] WRITING ", frame_str),
                         Style::default()
-                            .fg(Theme::PRIMARY_LIGHT)
+                            .fg(Theme::PRIMARY_DARK)
                             .add_modifier(Modifier::BOLD),
                     )
                 }
@@ -1731,15 +1816,14 @@ impl ReplSession {
         } else if context_pct > 60.0 {
             Theme::WARNING
         } else {
-            Theme::PRIMARY
+            Theme::PRIMARY_DARK
         };
 
         let title_line = Line::from(vec![
             Span::styled(
                 " CUNETS ",
                 Style::default()
-                    .fg(Theme::DARK_BG)
-                    .bg(Theme::PRIMARY)
+                    .fg(Theme::PRIMARY_DARK)
                     .add_modifier(Modifier::BOLD),
             ),
             Span::styled(" | ", Style::default().fg(Theme::BORDER)),
@@ -1801,7 +1885,7 @@ impl ReplSession {
                         Span::styled(
                             "> YOU ",
                             Style::default()
-                                .fg(Theme::PRIMARY)
+                                .fg(Theme::TEXT_BRIGHT)
                                 .add_modifier(Modifier::BOLD),
                         ),
                         Span::styled(
@@ -1845,15 +1929,15 @@ impl ReplSession {
                     lines.push(Line::from(vec![Span::styled(
                         desc,
                         Style::default()
-                            .fg(Theme::PRIMARY_MUTED)
+                            .fg(Theme::TEXT_DIM)
                             .add_modifier(Modifier::ITALIC),
                     )]));
                 }
                 EntryType::System => {
                     for l in entry.content.lines() {
                         lines.push(Line::from(vec![
-                            Span::styled("  * ", Style::default().fg(Theme::PRIMARY_MUTED)),
-                            Span::styled(l.to_string(), Style::default().fg(Theme::TEXT_MUTED)),
+                            Span::styled("  * ", Style::default().fg(Theme::TEXT_DIM)),
+                            Span::styled(l.to_string(), Style::default().fg(Theme::TEXT_MAIN)),
                         ]));
                     }
                     lines.push(Line::raw(""));
@@ -1903,14 +1987,14 @@ impl ReplSession {
                 last.spans.push(Span::styled(
                     " |",
                     Style::default()
-                        .fg(Theme::PRIMARY)
+                        .fg(Theme::PRIMARY_DARK)
                         .add_modifier(Modifier::BOLD),
                 ));
             } else {
                 md_lines.push(Line::from(Span::styled(
                     "  |",
                     Style::default()
-                        .fg(Theme::PRIMARY)
+                        .fg(Theme::PRIMARY_DARK)
                         .add_modifier(Modifier::BOLD),
                 )));
             }
@@ -1920,7 +2004,7 @@ impl ReplSession {
             lines.push(Line::from(vec![Span::styled(
                 format!("  [{}] Writing...", spinner_ch),
                 Style::default()
-                    .fg(Theme::PRIMARY_MUTED)
+                    .fg(Theme::PRIMARY_DARK)
                     .add_modifier(Modifier::ITALIC),
             )]));
             lines.push(Line::raw(""));
@@ -1944,7 +2028,7 @@ impl ReplSession {
             lines.push(Line::from(vec![Span::styled(
                 format!("  [{}] Thinking{}", spinner_ch, dots),
                 Style::default()
-                    .fg(Theme::PRIMARY)
+                    .fg(Theme::PRIMARY_DARK)
                     .add_modifier(Modifier::BOLD),
             )]));
             lines.push(Line::raw(""));
@@ -1954,17 +2038,29 @@ impl ReplSession {
             lines.push(Line::from(vec![Span::styled(
                 format!("  -> [tool: {}] [{}] Executing...", tool_name, spinner_ch),
                 Style::default()
-                    .fg(Theme::PRIMARY_MUTED)
+                    .fg(Theme::PRIMARY_DARK)
                     .add_modifier(Modifier::ITALIC),
             )]));
             lines.push(Line::raw(""));
         }
 
         let inner_height = area.height.saturating_sub(2) as usize;
-        let total_lines = lines.len();
+        let inner_width = area.width.saturating_sub(4) as usize;
+
+        // Pre-wrap all lines to exact viewport width so total line count matches screen rows
+        let mut wrapped_lines: Vec<Line<'static>> = Vec::new();
+        for line in lines {
+            wrapped_lines.extend(wrap_line(line, inner_width));
+        }
+
+        let total_lines = wrapped_lines.len();
         let max_scroll = total_lines.saturating_sub(inner_height);
 
-        let current_scroll = if self.auto_scroll || self.scroll_offset >= max_scroll {
+        let current_scroll = if self.auto_scroll {
+            self.scroll_offset = max_scroll;
+            max_scroll
+        } else if self.scroll_offset >= max_scroll {
+            self.auto_scroll = true;
             self.scroll_offset = max_scroll;
             max_scroll
         } else {
@@ -1978,17 +2074,16 @@ impl ReplSession {
             .style(Style::default().bg(Theme::DARK_BG))
             .title(Span::styled(
                 " Conversation ",
-                Style::default().fg(Theme::PRIMARY_MUTED),
+                Style::default().fg(Theme::TEXT_MUTED),
             ));
 
-        let paragraph = Paragraph::new(lines)
+        let paragraph = Paragraph::new(wrapped_lines)
             .block(block)
-            .wrap(Wrap { trim: false })
             .scroll((current_scroll as u16, 0));
 
         frame.render_widget(paragraph, area);
 
-        // Vertical Scrollbar with black-deep purple style
+        // Vertical Scrollbar with clean border style
         if max_scroll > 0 {
             let mut scrollbar_state = ScrollbarState::new(max_scroll).position(current_scroll);
             let scrollbar = Scrollbar::default()
@@ -1997,7 +2092,7 @@ impl ReplSession {
                 .end_symbol(Some("v"))
                 .thumb_symbol("|")
                 .track_symbol(Some("|"))
-                .style(Style::default().fg(Theme::PRIMARY_MUTED));
+                .style(Style::default().fg(Theme::BORDER));
 
             frame.render_stateful_widget(scrollbar, area, &mut scrollbar_state);
         }
@@ -2027,7 +2122,7 @@ impl ReplSession {
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
             .border_style(Style::default().fg(Theme::WARNING))
-            .style(Style::default().bg(Theme::PANEL_BG))
+            .style(Style::default().bg(Theme::DARK_BG))
             .title(Span::styled(
                 " Message Queue ",
                 Style::default()
@@ -2049,7 +2144,7 @@ impl ReplSession {
                     Span::styled(
                         format!("  {:<14} ", cmd.name),
                         Style::default()
-                            .fg(Theme::PRIMARY)
+                            .fg(Theme::PRIMARY_DARK)
                             .add_modifier(Modifier::BOLD),
                     ),
                     Span::styled(
@@ -2063,19 +2158,18 @@ impl ReplSession {
         let block = Block::default()
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
-            .border_style(Style::default().fg(Theme::PRIMARY_MUTED))
-            .style(Style::default().bg(Theme::SURFACE))
+            .border_style(Style::default().fg(Theme::BORDER))
+            .style(Style::default().bg(Theme::DARK_BG))
             .title(Span::styled(
                 " Commands [Tab to Complete] ",
                 Style::default()
-                    .fg(Theme::PRIMARY)
+                    .fg(Theme::TEXT_BRIGHT)
                     .add_modifier(Modifier::BOLD),
             ));
 
         let p = Paragraph::new(lines).block(block);
         frame.render_widget(p, area);
     }
-
 
     fn render_model_picker_modal(&self, frame: &mut Frame, area: Rect) {
         let width = 76.min(area.width.saturating_sub(4));
@@ -2095,11 +2189,13 @@ impl ReplSession {
         let block = Block::default()
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
-            .border_style(Style::default().fg(Theme::PRIMARY))
-            .style(Style::default().bg(Theme::PANEL_BG))
+            .border_style(Style::default().fg(Theme::PRIMARY_DARK))
+            .style(Style::default().bg(Theme::DARK_BG))
             .title(Span::styled(
                 " Select Model from Configured Providers ",
-                Style::default().fg(Theme::PRIMARY).add_modifier(Modifier::BOLD),
+                Style::default()
+                    .fg(Theme::PRIMARY_DARK)
+                    .add_modifier(Modifier::BOLD),
             ))
             .title_bottom(Span::styled(
                 " [Up/Down/j/k] Navigate | [Enter] Switch Model | [Esc] Close ",
@@ -2134,12 +2230,12 @@ impl ReplSession {
                     "mistral" => "Mistral AI",
                     other => other,
                 };
-                lines.push(Line::from(vec![
-                    Span::styled(
-                        format!("  -- {} -------------------------", provider_name),
-                        Style::default().fg(Theme::PRIMARY_MUTED).add_modifier(Modifier::BOLD),
-                    ),
-                ]));
+                lines.push(Line::from(vec![Span::styled(
+                    format!("  -- {} -------------------------", provider_name),
+                    Style::default()
+                        .fg(Theme::PRIMARY_DARK)
+                        .add_modifier(Modifier::BOLD),
+                )]));
             }
 
             let is_focused = idx == self.model_picker_index;
@@ -2161,7 +2257,10 @@ impl ReplSession {
                 Span::styled(
                     cursor_str,
                     if is_focused {
-                        Style::default().fg(Theme::PRIMARY).bg(Theme::HOVER_BG).add_modifier(Modifier::BOLD)
+                        Style::default()
+                            .fg(Theme::PRIMARY_DARK)
+                            .bg(Theme::HOVER_BG)
+                            .add_modifier(Modifier::BOLD)
                     } else {
                         Style::default().fg(Theme::TEXT_DIM)
                     },
@@ -2170,7 +2269,9 @@ impl ReplSession {
                 Span::styled(
                     format!(" {}", opt.description),
                     if is_focused {
-                        Style::default().fg(Theme::PRIMARY_LIGHT).bg(Theme::HOVER_BG)
+                        Style::default()
+                            .fg(Theme::PRIMARY_LIGHT)
+                            .bg(Theme::HOVER_BG)
                     } else {
                         Style::default().fg(Theme::TEXT_MUTED)
                     },
@@ -2178,7 +2279,10 @@ impl ReplSession {
                 Span::styled(
                     active_badge,
                     if is_focused {
-                        Style::default().fg(Theme::SUCCESS).bg(Theme::HOVER_BG).add_modifier(Modifier::BOLD)
+                        Style::default()
+                            .fg(Theme::SUCCESS)
+                            .bg(Theme::HOVER_BG)
+                            .add_modifier(Modifier::BOLD)
                     } else {
                         Style::default().fg(Theme::SUCCESS)
                     },
@@ -2216,7 +2320,7 @@ impl ReplSession {
         let title = Span::styled(
             format!(" Prompt [{}] ", placeholder_mode),
             Style::default()
-                .fg(border_color)
+                .fg(Theme::TEXT_BRIGHT)
                 .add_modifier(Modifier::BOLD),
         );
 
@@ -2246,18 +2350,18 @@ impl ReplSession {
                 Span::styled(
                     " > ",
                     Style::default()
-                        .fg(Theme::PRIMARY)
+                        .fg(Theme::TEXT_BRIGHT)
                         .add_modifier(Modifier::BOLD),
                 )
             } else {
-                Span::styled(
-                    " | ",
-                    Style::default().fg(Theme::PRIMARY_MUTED),
-                )
+                Span::styled(" | ", Style::default().fg(Theme::TEXT_DIM))
             };
             display_lines.push(Line::from(vec![
                 prefix,
-                Span::styled(line_str.to_string(), Style::default().fg(Theme::TEXT_BRIGHT)),
+                Span::styled(
+                    line_str.to_string(),
+                    Style::default().fg(Theme::TEXT_BRIGHT),
+                ),
             ]));
         }
 
@@ -2274,6 +2378,93 @@ impl ReplSession {
         if cursor_x < area.x + area.width - 1 && cursor_y < area.y + area.height - 1 {
             frame.set_cursor_position((cursor_x, cursor_y));
         }
+    }
+}
+
+/// Accurately wrap a ratatui Line into multiple Lines that each fit within max_width.
+/// Preserves span styles, splits words cleanly, and breaks extra long tokens without loss.
+pub fn wrap_line(line: Line<'static>, max_width: usize) -> Vec<Line<'static>> {
+    if max_width <= 2 || line.spans.is_empty() {
+        return vec![line];
+    }
+
+    let total_width: usize = line
+        .spans
+        .iter()
+        .map(|s| unicode_width::UnicodeWidthStr::width(s.content.as_ref()))
+        .sum();
+    if total_width <= max_width {
+        return vec![line];
+    }
+
+    let mut result: Vec<Line<'static>> = Vec::new();
+    let mut current_spans: Vec<Span<'static>> = Vec::new();
+    let mut current_width: usize = 0;
+
+    for span in line.spans {
+        let style = span.style;
+        let text = span.content.into_owned();
+
+        let chars: Vec<char> = text.chars().collect();
+        let mut i = 0;
+        while i < chars.len() {
+            let is_space = chars[i].is_whitespace();
+            let mut j = i;
+            while j < chars.len() && chars[j].is_whitespace() == is_space {
+                j += 1;
+            }
+            let chunk: String = chars[i..j].iter().collect();
+            let chunk_width = unicode_width::UnicodeWidthStr::width(chunk.as_str());
+
+            if current_width + chunk_width <= max_width {
+                current_spans.push(Span::styled(chunk, style));
+                current_width += chunk_width;
+            } else if !is_space && current_width > 0 {
+                result.push(Line::from(std::mem::take(&mut current_spans)));
+                current_width = 0;
+
+                if chunk_width <= max_width {
+                    current_spans.push(Span::styled(chunk, style));
+                    current_width = chunk_width;
+                } else {
+                    for ch in chunk.chars() {
+                        let ch_w = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(1);
+                        if current_width + ch_w > max_width && !current_spans.is_empty() {
+                            result.push(Line::from(std::mem::take(&mut current_spans)));
+                            current_width = 0;
+                        }
+                        current_spans.push(Span::styled(ch.to_string(), style));
+                        current_width += ch_w;
+                    }
+                }
+            } else if is_space {
+                if !current_spans.is_empty() {
+                    result.push(Line::from(std::mem::take(&mut current_spans)));
+                    current_width = 0;
+                }
+            } else {
+                for ch in chunk.chars() {
+                    let ch_w = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(1);
+                    if current_width + ch_w > max_width && !current_spans.is_empty() {
+                        result.push(Line::from(std::mem::take(&mut current_spans)));
+                        current_width = 0;
+                    }
+                    current_spans.push(Span::styled(ch.to_string(), style));
+                    current_width += ch_w;
+                }
+            }
+            i = j;
+        }
+    }
+
+    if !current_spans.is_empty() {
+        result.push(Line::from(current_spans));
+    }
+
+    if result.is_empty() {
+        vec![Line::raw("")]
+    } else {
+        result
     }
 }
 
@@ -2305,7 +2496,13 @@ mod tests {
             model: "test".to_string(),
             provider: Arc::new(providers::gemini::GeminiProvider::new("test".to_string())),
             tools: Vec::new(),
-            guard: Arc::new(safety::WorkspaceGuard::new(std::path::PathBuf::from("."), safety::PermissionLevel::WorkspaceWrite).unwrap()),
+            guard: Arc::new(
+                safety::WorkspaceGuard::new(
+                    std::path::PathBuf::from("."),
+                    safety::PermissionLevel::WorkspaceWrite,
+                )
+                .unwrap(),
+            ),
             tracker: observability::TokenTracker::new(0.0, 0.0),
             messages: Vec::new(),
             chat_entries: Vec::new(),
@@ -2336,8 +2533,14 @@ mod tests {
         session.handle_paste(pasted_text);
 
         // Verify buffer has complete pasted code intact with newlines
-        assert_eq!(session.input_buffer, "fn example() {\n    let a = 1;\n    println!(\"{}\", a);\n}");
-        assert_eq!(session.cursor_position, session.input_buffer.chars().count());
+        assert_eq!(
+            session.input_buffer,
+            "fn example() {\n    let a = 1;\n    println!(\"{}\", a);\n}"
+        );
+        assert_eq!(
+            session.cursor_position,
+            session.input_buffer.chars().count()
+        );
 
         // 2. Test cursor_to_line_col
         let (line, col, line_starts) = session.cursor_to_line_col();
@@ -2374,7 +2577,9 @@ mod tests {
             graph,
             provider_name: "gemini".to_string(),
             model: "gemini-3.1-flash-lite".to_string(),
-            provider: Arc::new(providers::gemini::GeminiProvider::new("key-gemini".to_string())),
+            provider: Arc::new(providers::gemini::GeminiProvider::new(
+                "key-gemini".to_string(),
+            )),
             tools: Vec::new(),
             guard: Arc::new(
                 safety::WorkspaceGuard::new(
@@ -2402,7 +2607,9 @@ mod tests {
             model_picker_index: 0,
             configured_models: Vec::new(),
             active_worker_provider: Arc::new(RwLock::new(ActiveWorkerProvider {
-                provider: Arc::new(providers::gemini::GeminiProvider::new("key-gemini".to_string())),
+                provider: Arc::new(providers::gemini::GeminiProvider::new(
+                    "key-gemini".to_string(),
+                )),
                 provider_name: "gemini".to_string(),
                 model: "gemini-3.1-flash-lite".to_string(),
             })),
@@ -2438,5 +2645,103 @@ mod tests {
             assert_eq!(lock.provider_name, "openrouter");
             assert_eq!(lock.model, "anthropic/claude-sonnet-5.5");
         }
+    }
+
+    #[test]
+    fn test_wrap_line_behavior() {
+        use ratatui::style::Style;
+
+        // 1. Line shorter than max_width stays 1 line
+        let short_line = Line::from(vec![
+            Span::styled("Hello ", Style::default()),
+            Span::styled("world!", Style::default()),
+        ]);
+        let wrapped = wrap_line(short_line, 40);
+        assert_eq!(wrapped.len(), 1);
+
+        // 2. Line exceeding max_width wraps cleanly
+        let long_line = Line::from(vec![Span::styled(
+            "The quick brown fox jumps over the lazy dog and runs through the forest.",
+            Style::default(),
+        )]);
+        let wrapped2 = wrap_line(long_line, 20);
+        assert!(wrapped2.len() >= 4);
+        for l in &wrapped2 {
+            let width: usize = l
+                .spans
+                .iter()
+                .map(|s| unicode_width::UnicodeWidthStr::width(s.content.as_ref()))
+                .sum();
+            assert!(width <= 20, "Line width {} exceeded max_width 20", width);
+        }
+
+        // 3. Very long single token (e.g. long URL or filepath) gets split without truncation
+        let token_line = Line::from(vec![Span::styled(
+            "https://github.com/very/long/repository/path/with/lots/of/slashes/and/segments",
+            Style::default(),
+        )]);
+        let wrapped3 = wrap_line(token_line, 25);
+        assert!(wrapped3.len() >= 3);
+        for l in &wrapped3 {
+            let width: usize = l
+                .spans
+                .iter()
+                .map(|s| unicode_width::UnicodeWidthStr::width(s.content.as_ref()))
+                .sum();
+            assert!(
+                width <= 25,
+                "Token line width {} exceeded max_width 25",
+                width
+            );
+        }
+
+        // 4. Empty line returns single empty line
+        let empty_line = Line::raw("");
+        let wrapped4 = wrap_line(empty_line, 40);
+        assert_eq!(wrapped4.len(), 1);
+    }
+
+    #[test]
+    fn test_viewport_scrolling_math() {
+        let lines_count: usize = 50;
+        let inner_height: usize = 20;
+        let max_scroll = lines_count - inner_height; // 30
+
+        // Auto-scroll on: should lock to max_scroll
+        let mut auto_scroll = true;
+        let mut scroll_offset: usize = 0;
+        let current_scroll = if auto_scroll {
+            scroll_offset = max_scroll;
+            max_scroll
+        } else {
+            scroll_offset
+        };
+        assert_eq!(current_scroll, 30);
+        assert_eq!(scroll_offset, 30);
+
+        // Scroll up by 5: auto-scroll turns off
+        auto_scroll = false;
+        scroll_offset = scroll_offset.saturating_sub(5); // 25
+        let current_scroll_up = if auto_scroll {
+            max_scroll
+        } else {
+            scroll_offset
+        };
+        assert_eq!(current_scroll_up, 25);
+
+        // Scroll down past max_scroll: auto-scroll re-engages
+        scroll_offset = scroll_offset.saturating_add(10); // 35 >= 30
+        let current_scroll_down = if auto_scroll {
+            max_scroll
+        } else if scroll_offset >= max_scroll {
+            auto_scroll = true;
+            scroll_offset = max_scroll;
+            max_scroll
+        } else {
+            scroll_offset
+        };
+        assert_eq!(current_scroll_down, 30);
+        assert_eq!(auto_scroll, true);
+        assert_eq!(scroll_offset, 30);
     }
 }

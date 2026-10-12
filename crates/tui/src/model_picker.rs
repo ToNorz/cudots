@@ -237,7 +237,7 @@ fn render_dialog_frame(
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
             .border_style(Style::default().fg(Theme::WARNING))
-            .style(Style::default().bg(Theme::PANEL_BG))
+            .style(Style::default().bg(Theme::DARK_BG))
             .title(Span::styled(
                 " No Configured Providers Found ",
                 Style::default()
@@ -297,12 +297,12 @@ fn render_dialog_frame(
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(Theme::PRIMARY))
-        .style(Style::default().bg(Theme::PANEL_BG))
+        .border_style(Style::default().fg(Theme::PRIMARY_DARK))
+        .style(Style::default().bg(Theme::DARK_BG))
         .title(Span::styled(
             " Select Model (Configured Providers) ",
             Style::default()
-                .fg(Theme::PRIMARY)
+                .fg(Theme::PRIMARY_DARK)
                 .add_modifier(Modifier::BOLD),
         ))
         .title_bottom(Span::styled(
@@ -328,7 +328,7 @@ fn render_dialog_frame(
             lines.push(Line::from(vec![Span::styled(
                 format!("  -- {} -------------------------", provider_name),
                 Style::default()
-                    .fg(Theme::PRIMARY_MUTED)
+                    .fg(Theme::PRIMARY_DARK)
                     .add_modifier(Modifier::BOLD),
             )]));
         }
@@ -353,7 +353,7 @@ fn render_dialog_frame(
                 cursor_str,
                 if is_focused {
                     Style::default()
-                        .fg(Theme::PRIMARY)
+                        .fg(Theme::PRIMARY_DARK)
                         .bg(Theme::HOVER_BG)
                         .add_modifier(Modifier::BOLD)
                 } else {
@@ -364,9 +364,7 @@ fn render_dialog_frame(
             Span::styled(
                 format!(" {}", opt.description),
                 if is_focused {
-                    Style::default()
-                        .fg(Theme::PRIMARY_LIGHT)
-                        .bg(Theme::HOVER_BG)
+                    Style::default().fg(Theme::TEXT_BRIGHT).bg(Theme::HOVER_BG)
                 } else {
                     Style::default().fg(Theme::TEXT_MUTED)
                 },

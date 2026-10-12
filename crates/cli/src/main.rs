@@ -181,7 +181,11 @@ async fn main() -> anyhow::Result<()> {
             config.save()?;
             println!("[done] Default model set to '{}'", chosen_model);
         }
-        Some(Commands::Repl { provider, model, select_model }) => {
+        Some(Commands::Repl {
+            provider,
+            model,
+            select_model,
+        }) => {
             if select_model || cli.select_model {
                 let _ = tui::select_model_dialog(&mut config)?;
             }
@@ -246,11 +250,17 @@ async fn main() -> anyhow::Result<()> {
                 println!("---------------------------");
                 println!(
                     "Provider: {}",
-                    config.default_provider.as_deref().unwrap_or("gemini (default)")
+                    config
+                        .default_provider
+                        .as_deref()
+                        .unwrap_or("gemini (default)")
                 );
                 println!(
                     "Model:    {}",
-                    config.default_model.as_deref().unwrap_or("gemini-3.1-flash-lite (default)")
+                    config
+                        .default_model
+                        .as_deref()
+                        .unwrap_or("gemini-3.1-flash-lite (default)")
                 );
             }
         }
@@ -461,8 +471,7 @@ async fn main() -> anyhow::Result<()> {
                     let neighborhood = graph.expand_neighborhood(&node_id, depth, 30)?;
                     println!(
                         "Graph Expansion for node: {} ({})",
-                        neighborhood.root.name,
-                        neighborhood.root.kind
+                        neighborhood.root.name, neighborhood.root.kind
                     );
                     println!(
                         "Path: {}:{:?}",
@@ -474,12 +483,7 @@ async fn main() -> anyhow::Result<()> {
                     }
                     println!("\nConnected Edges ({}):", neighborhood.edges.len());
                     for e in &neighborhood.edges {
-                        println!(
-                            "  • {} --[{}]--> {}",
-                            e.source_id,
-                            e.kind,
-                            e.target_id
-                        );
+                        println!("  • {} --[{}]--> {}", e.source_id, e.kind, e.target_id);
                     }
                 }
                 GraphAction::Callers { symbol_id } => {
@@ -491,10 +495,7 @@ async fn main() -> anyhow::Result<()> {
                         for c in callers {
                             println!(
                                 "  • {} ({}) at {}:{:?}",
-                                c.name,
-                                c.kind,
-                                c.path,
-                                c.start_line
+                                c.name, c.kind, c.path, c.start_line
                             );
                         }
                     }
@@ -508,10 +509,7 @@ async fn main() -> anyhow::Result<()> {
                         for c in callees {
                             println!(
                                 "  • {} ({}) at {}:{:?}",
-                                c.name,
-                                c.kind,
-                                c.path,
-                                c.start_line
+                                c.name, c.kind, c.path, c.start_line
                             );
                         }
                     }
@@ -526,10 +524,7 @@ async fn main() -> anyhow::Result<()> {
                         for n in impacted {
                             println!(
                                 "  • {} ({}) in {}:{:?}",
-                                n.name,
-                                n.kind,
-                                n.path,
-                                n.start_line
+                                n.name, n.kind, n.path, n.start_line
                             );
                         }
                     }

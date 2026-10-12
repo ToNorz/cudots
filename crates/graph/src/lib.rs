@@ -434,11 +434,7 @@ impl CodebaseGraph {
         let edges = self.get_all_edges(10000)?;
         let mut dot = String::from("digraph CodebaseGraph {\n  rankdir=LR;\n  node [shape=box, style=rounded, fontname=\"Helvetica\"];\n  edge [fontname=\"Helvetica\", fontsize=10];\n\n");
         for n in nodes {
-            let label = format!(
-                "{}\\n({})",
-                n.name.replace('\"', "\\\""),
-                n.kind
-            );
+            let label = format!("{}\\n({})", n.name.replace('\"', "\\\""), n.kind);
             dot.push_str(&format!(
                 "  \"{}\" [label=\"{}\"];\n",
                 n.id.replace('\"', "\\\""),

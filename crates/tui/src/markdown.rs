@@ -41,7 +41,7 @@ impl MarkdownRenderer {
                     lines.push(Line::from(vec![Span::styled(
                         header,
                         Style::default()
-                            .fg(Theme::PRIMARY_MUTED)
+                            .fg(Theme::PRIMARY_DARK)
                             .add_modifier(Modifier::BOLD),
                     )]));
                 }
@@ -83,7 +83,7 @@ impl MarkdownRenderer {
                     Span::styled(
                         "  ## ",
                         Style::default()
-                            .fg(Theme::PRIMARY)
+                            .fg(Theme::PRIMARY_DARK)
                             .add_modifier(Modifier::BOLD),
                     ),
                     Span::styled(
@@ -173,7 +173,7 @@ impl MarkdownRenderer {
                     Span::styled(
                         "* ",
                         Style::default()
-                            .fg(Theme::PRIMARY)
+                            .fg(Theme::PRIMARY_DARK)
                             .add_modifier(Modifier::BOLD),
                     ),
                 ];
@@ -348,7 +348,7 @@ impl MarkdownRenderer {
                         let code_content = &after_open[..close_idx];
                         spans.push(Span::styled(
                             format!(" `{}` ", code_content),
-                            Style::default().fg(Theme::PRIMARY).bg(Theme::SURFACE),
+                            Style::default().fg(Theme::PRIMARY_LIGHT),
                         ));
                         remaining = &after_open[close_idx + 1..];
                     } else {
@@ -399,7 +399,7 @@ impl MarkdownRenderer {
                         let code_content = &after_open[..close_idx];
                         spans.push(Span::styled(
                             format!(" `{}` ", code_content),
-                            Style::default().fg(Theme::PRIMARY).bg(Theme::SURFACE),
+                            Style::default().fg(Theme::PRIMARY_LIGHT),
                         ));
                         remaining = &after_open[close_idx + 1..];
                     } else {

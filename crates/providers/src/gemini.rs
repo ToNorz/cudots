@@ -1,6 +1,6 @@
 use crate::{
-    CompletionRequest, CompletionResponse, FinishReason, ModelInfo, Provider,
-    ProviderCapabilities, Role, ToolCall, UsageMetrics,
+    CompletionRequest, CompletionResponse, FinishReason, ModelInfo, Provider, ProviderCapabilities,
+    Role, ToolCall, UsageMetrics,
 };
 use async_trait::async_trait;
 use conets_core::errors::ConetsError;

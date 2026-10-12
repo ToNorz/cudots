@@ -96,7 +96,8 @@ pub struct CompletionResponse {
 #[async_trait::async_trait]
 pub trait Provider: Send + Sync {
     fn capabilities(&self) -> ProviderCapabilities;
-    async fn complete(&self, request: CompletionRequest) -> Result<CompletionResponse, ConetsError>;
+    async fn complete(&self, request: CompletionRequest)
+        -> Result<CompletionResponse, ConetsError>;
     async fn list_models(&self) -> Result<Vec<ModelInfo>, ConetsError> {
         Ok(vec![])
     }

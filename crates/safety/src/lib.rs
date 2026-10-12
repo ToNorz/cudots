@@ -15,13 +15,18 @@ pub struct WorkspaceGuard {
 }
 
 impl WorkspaceGuard {
-    pub fn new<P: AsRef<Path>>(workspace_root: P, permission_level: PermissionLevel) -> Result<Self, ConetsError> {
+    pub fn new<P: AsRef<Path>>(
+        workspace_root: P,
+        permission_level: PermissionLevel,
+    ) -> Result<Self, ConetsError> {
         let canonical_root = fs::canonicalize(&workspace_root).unwrap_or_else(|_| {
             let p = workspace_root.as_ref();
             if p.is_absolute() {
                 p.to_path_buf()
             } else {
-                std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")).join(p)
+                std::env::current_dir()
+                    .unwrap_or_else(|_| PathBuf::from("."))
+                    .join(p)
             }
         });
 
@@ -62,7 +67,11 @@ impl WorkspaceGuard {
         // 3. If file exists, check canonical path
         if resolved.exists() {
             let canonical = fs::canonicalize(&resolved).map_err(|e| {
-                ConetsError::ToolError(format!("Failed to canonicalize path {}: {}", resolved.display(), e))
+                ConetsError::ToolError(format!(
+                    "Failed to canonicalize path {}: {}",
+                    resolved.display(),
+                    e
+                ))
             })?;
 
             if !canonical.starts_with(&self.workspace_root) {
@@ -79,7 +88,11 @@ impl WorkspaceGuard {
             if let Some(parent) = resolved.parent() {
                 if parent.exists() {
                     let canonical_parent = fs::canonicalize(parent).map_err(|e| {
-                        ConetsError::ToolError(format!("Failed to canonicalize parent {}: {}", parent.display(), e))
+                        ConetsError::ToolError(format!(
+                            "Failed to canonicalize parent {}: {}",
+                            parent.display(),
+                            e
+                        ))
                     })?;
                     if !canonical_parent.starts_with(&self.workspace_root) {
                         return Err(ConetsError::ToolError(format!(
@@ -129,10 +142,12 @@ mod tests {
     #[test]
     fn test_write_permission_check() {
         let temp_dir = tempfile::tempdir().unwrap();
-        let readonly_guard = WorkspaceGuard::new(temp_dir.path(), PermissionLevel::ReadOnly).unwrap();
+        let readonly_guard =
+            WorkspaceGuard::new(temp_dir.path(), PermissionLevel::ReadOnly).unwrap();
         assert!(readonly_guard.check_write_permission("edit_file").is_err());
 
-        let write_guard = WorkspaceGuard::new(temp_dir.path(), PermissionLevel::WorkspaceWrite).unwrap();
+        let write_guard =
+            WorkspaceGuard::new(temp_dir.path(), PermissionLevel::WorkspaceWrite).unwrap();
         assert!(write_guard.check_write_permission("edit_file").is_ok());
     }
 }
