@@ -238,7 +238,7 @@ Please fix these errors before declaring the task verified and complete.",
                                 Err(e) => serde_json::json!({ "error": e.to_string() }),
                             }
                         } else {
-                            serde_json::json!({ "error": format!("Tool '{}' not found. Available tools: {}", call.name, self.tools.iter().map(|t| t.name()).collect::<Vec<_>>().join(", ")) })
+                            serde_json::json!({ "error": format!("Unknown tool: '{}'. Please use only the tools provided in your tool definitions.", call.name) })
                         };
 
                         let tool_duration_ms = tool_start.elapsed().as_millis() as u64;

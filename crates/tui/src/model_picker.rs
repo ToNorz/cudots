@@ -27,10 +27,11 @@ pub struct ModelOption {
 }
 
 pub fn get_available_models(config: &Config) -> Vec<ModelOption> {
-    let gemini_ok = config.gemini_api_key.is_some();
-    let openai_ok = config.openai_api_key.is_some();
-    let openrouter_ok = config.openrouter_api_key.is_some();
-    let mistral_ok = config.mistral_api_key.is_some();
+    let has_key = |key: &Option<String>| key.as_deref().is_some_and(|key| !key.trim().is_empty());
+    let gemini_ok = has_key(&config.gemini_api_key);
+    let openai_ok = has_key(&config.openai_api_key);
+    let openrouter_ok = has_key(&config.openrouter_api_key);
+    let mistral_ok = has_key(&config.mistral_api_key);
 
     vec![
         // Google Gemini Models
@@ -284,21 +285,18 @@ fn render_dialog_frame(
         let text = vec![
             Line::raw(""),
             Line::from(vec![Span::styled(
-                "  No AI provider API keys or account logins configured.",
+                "  No AI provider API keys are configured.",
                 Style::default().fg(Theme::TEXT_BRIGHT),
             )]),
             Line::raw(""),
             Line::from(vec![Span::styled(
-                "  To sign in with your account without an API key:",
+                "  Configure a provider key in the main app using the masked setup dialog:",
                 Style::default().fg(Theme::TEXT_MUTED),
             )]),
             Line::from(vec![
+                Span::styled("    * Open the app: ", Style::default().fg(Theme::PRIMARY)),
                 Span::styled(
-                    "    * Sign in with ChatGPT: ",
-                    Style::default().fg(Theme::PRIMARY),
-                ),
-                Span::styled(
-                    "cunets login openai  (or /login in TUI)",
+                    "cunets  (then choose OpenAI, Gemini, OpenRouter, or Mistral)",
                     Style::default().fg(Theme::TEXT_BRIGHT),
                 ),
             ]),
@@ -377,6 +375,7 @@ fn render_dialog_frame(
         ));
 
     let active_model = config.default_model.as_deref().unwrap_or("");
+    let active_provider = config.default_provider.as_deref().unwrap_or("");
 
     let mut lines = Vec::new();
     lines.push(Line::raw(""));
@@ -401,7 +400,7 @@ fn render_dialog_frame(
         }
 
         let is_focused = idx == selected_index;
-        let is_active = opt.model_id == active_model;
+        let is_active = opt.model_id == active_model && opt.provider == active_provider;
 
         let cursor_str = if is_focused { " > " } else { "   " };
         let active_badge = if is_active { " [active]" } else { "" };

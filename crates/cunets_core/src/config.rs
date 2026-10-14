@@ -44,10 +44,7 @@ impl Config {
             }
 
             if let Ok(home) = std::env::var("HOME") {
-                return PathBuf::from(&home)
-                    .join(".config")
-                    .join("cunets")
-                    .join("config.json");
+                return PathBuf::from(&home).join("cunets").join("credentials.json");
             }
 
             PathBuf::from(".cunets").join("config.json")
@@ -55,41 +52,94 @@ impl Config {
     }
 
     pub fn load() -> Self {
-        let mut cfg = Self::load_from_file(&Self::default_config_path()).unwrap_or_default();
+        let config_path = Self::default_config_path();
+        let mut cfg = Self::load_from_file(&config_path).unwrap_or_default();
 
-        // Environment variables take precedence if present
-        if let Ok(key) = std::env::var("GEMINI_API_KEY") {
-            if !key.trim().is_empty() {
-                cfg.gemini_api_key = Some(key);
+        // `conets` was the former application name. Migrate any values that
+        // have not yet been written to the new config file so an upgrade does
+        // not look like a fresh install and ask the user to authenticate again.
+        let mut migrated = false;
+        for legacy_path in Self::legacy_config_paths() {
+            if legacy_path != config_path {
+                if let Ok(legacy) = Self::load_from_file(&legacy_path) {
+                    cfg.merge_missing_from(&legacy);
+                    if legacy_path.exists() {
+                        migrated = true;
+                    }
+                }
             }
         }
-        if let Ok(key) = std::env::var("OPENAI_API_KEY")
-            .or_else(|_| std::env::var("CHATGPT_API_KEY"))
-            .or_else(|_| std::env::var("OPENAI_ACCESS_TOKEN"))
-            .or_else(|_| std::env::var("CHATGPT_ACCESS_TOKEN"))
+
+        // Environment variables are defaults only. A value explicitly saved
+        // by the user in the UI must remain authoritative across launches.
+        if cfg
+            .gemini_api_key
+            .as_deref()
+            .is_none_or(|v| v.trim().is_empty())
         {
-            if !key.trim().is_empty() {
-                cfg.openai_api_key = Some(key);
+            if let Ok(key) = std::env::var("GEMINI_API_KEY") {
+                if !key.trim().is_empty() {
+                    cfg.gemini_api_key = Some(key);
+                }
             }
         }
-        if let Ok(key) = std::env::var("OPENROUTER_API_KEY") {
-            if !key.trim().is_empty() {
-                cfg.openrouter_api_key = Some(key);
+        if cfg
+            .openai_api_key
+            .as_deref()
+            .is_none_or(|v| v.trim().is_empty())
+        {
+            if let Ok(key) = std::env::var("OPENAI_API_KEY")
+                .or_else(|_| std::env::var("CHATGPT_API_KEY"))
+                .or_else(|_| std::env::var("OPENAI_ACCESS_TOKEN"))
+                .or_else(|_| std::env::var("CHATGPT_ACCESS_TOKEN"))
+            {
+                if !key.trim().is_empty() {
+                    cfg.openai_api_key = Some(key);
+                }
             }
         }
-        if let Ok(key) = std::env::var("MISTRAL_API_KEY") {
-            if !key.trim().is_empty() {
-                cfg.mistral_api_key = Some(key);
+        if cfg
+            .openrouter_api_key
+            .as_deref()
+            .is_none_or(|v| v.trim().is_empty())
+        {
+            if let Ok(key) = std::env::var("OPENROUTER_API_KEY") {
+                if !key.trim().is_empty() {
+                    cfg.openrouter_api_key = Some(key);
+                }
             }
         }
-        if let Ok(provider) = std::env::var("CUNETS_DEFAULT_PROVIDER") {
-            if !provider.trim().is_empty() {
-                cfg.default_provider = Some(provider);
+        if cfg
+            .mistral_api_key
+            .as_deref()
+            .is_none_or(|v| v.trim().is_empty())
+        {
+            if let Ok(key) = std::env::var("MISTRAL_API_KEY") {
+                if !key.trim().is_empty() {
+                    cfg.mistral_api_key = Some(key);
+                }
             }
         }
-        if let Ok(model) = std::env::var("CUNETS_DEFAULT_MODEL") {
-            if !model.trim().is_empty() {
-                cfg.default_model = Some(model);
+        if cfg
+            .default_provider
+            .as_deref()
+            .is_none_or(|v| v.trim().is_empty())
+        {
+            if let Ok(provider) = std::env::var("CUNETS_DEFAULT_PROVIDER") {
+                if !provider.trim().is_empty() {
+                    cfg.default_provider = Some(provider);
+                }
+            }
+        }
+        if cfg
+            .default_model
+            .as_deref()
+            .is_none_or(|v| v.trim().is_empty())
+        {
+            if let Ok(model) = std::env::var("CUNETS_DEFAULT_MODEL") {
+                if !model.trim().is_empty() {
+                    cfg.default_model = Some(model);
+                }
             }
         }
         if let Ok(val) = std::env::var("CUNETS_VERIFICATION_ENABLED") {
@@ -113,7 +163,58 @@ impl Config {
             }
         }
 
+        if migrated {
+            let _ = cfg.save_to(&config_path);
+        }
+
         cfg
+    }
+
+    fn legacy_config_paths() -> Vec<PathBuf> {
+        #[cfg(not(test))]
+        {
+            if std::env::var_os("CUNETS_CONFIG_PATH").is_some() {
+                return Vec::new();
+            }
+            let Some(home) = std::env::var_os("HOME") else {
+                return Vec::new();
+            };
+            let home = PathBuf::from(home);
+            vec![
+                home.join(".cunets").join("config.json"),
+                home.join(".config").join("cunets").join("config.json"),
+                home.join(".config").join("conets").join("config.json"),
+            ]
+        }
+
+        #[cfg(test)]
+        {
+            Vec::new()
+        }
+    }
+
+    fn merge_missing_from(&mut self, other: &Self) {
+        macro_rules! fill {
+            ($field:ident) => {
+                if self.$field.is_none() {
+                    self.$field = other.$field.clone();
+                }
+            };
+        }
+
+        fill!(gemini_api_key);
+        fill!(openai_api_key);
+        fill!(openai_auth_type);
+        fill!(openrouter_api_key);
+        fill!(mistral_api_key);
+        fill!(default_provider);
+        fill!(default_model);
+        fill!(verification_enabled);
+        fill!(verification_max_repair_rounds);
+        fill!(verification_timeout_secs);
+        fill!(verification_total_timeout_secs);
+        fill!(verification_sandbox_mode);
+        fill!(verification_network_enabled);
     }
 
     pub fn load_from_file(path: &Path) -> Result<Self, CunetsError> {
@@ -123,14 +224,13 @@ impl Config {
 
         let content = fs::read_to_string(path).map_err(|e| {
             CunetsError::ConfigError(format!(
-                "Failed to read config file {}: {}",
-                path.display(),
-                e
+                "Failed to read configuration: {}",
+                e.kind()
             ))
         })?;
 
-        let cfg: Config = serde_json::from_str(&content).map_err(|e| {
-            CunetsError::ConfigError(format!("Invalid config JSON in {}: {}", path.display(), e))
+        let cfg: Config = serde_json::from_str(&content).map_err(|_| {
+            CunetsError::ConfigError("Configuration file could not be parsed.".to_string())
         })?;
 
         Ok(cfg)
@@ -144,9 +244,8 @@ impl Config {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(|e| {
                 CunetsError::ConfigError(format!(
-                    "Failed to create config directory {}: {}",
-                    parent.display(),
-                    e
+                    "Failed to create configuration directory: {}",
+                    e.kind()
                 ))
             })?;
         }
@@ -204,13 +303,12 @@ impl Config {
         };
 
         let json = serde_json::to_string_pretty(&to_save)
-            .map_err(|e| CunetsError::ConfigError(format!("Serialization error: {}", e)))?;
+            .map_err(|_| CunetsError::ConfigError("Failed to encode configuration.".to_string()))?;
 
         fs::write(path, json).map_err(|e| {
             CunetsError::ConfigError(format!(
-                "Failed to write config file {}: {}",
-                path.display(),
-                e
+                "Failed to write configuration: {}",
+                e.kind()
             ))
         })?;
 
@@ -229,6 +327,12 @@ impl Config {
         provider: &str,
         key: String,
     ) -> Result<(), CunetsError> {
+        let key = key.trim().to_string();
+        if key.is_empty() {
+            return Err(CunetsError::ConfigError(
+                "API key cannot be empty or whitespace".to_string(),
+            ));
+        }
         match provider.to_lowercase().as_str() {
             "gemini" => self.gemini_api_key = Some(key),
             "openai" | "chatgpt" => self.openai_api_key = Some(key),
@@ -325,5 +429,29 @@ mod tests {
             Some("new_openrouter_key")
         );
         assert_eq!(loaded.default_provider.as_deref(), Some("mistral"));
+    }
+
+    #[test]
+    fn test_saved_values_are_not_overridden_by_environment() {
+        let file = NamedTempFile::new().unwrap();
+        let path = file.path();
+
+        let mut saved = Config::default();
+        saved.openai_api_key = Some("saved-key".to_string());
+        saved.default_provider = Some("openai".to_string());
+        saved.save_to(path).unwrap();
+
+        std::env::set_var("CUNETS_CONFIG_PATH", path);
+        std::env::set_var("OPENAI_API_KEY", "environment-key");
+        std::env::set_var("CUNETS_DEFAULT_PROVIDER", "gemini");
+
+        let loaded = Config::load();
+
+        assert_eq!(loaded.openai_api_key.as_deref(), Some("saved-key"));
+        assert_eq!(loaded.default_provider.as_deref(), Some("openai"));
+
+        std::env::remove_var("CUNETS_CONFIG_PATH");
+        std::env::remove_var("OPENAI_API_KEY");
+        std::env::remove_var("CUNETS_DEFAULT_PROVIDER");
     }
 }

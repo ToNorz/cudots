@@ -48,6 +48,28 @@ use crate::theme::Theme;
 // Clean braille spinner frames (geometric characters, no emojis)
 const SPINNER_FRAMES: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
+fn configured_key(key: &Option<String>) -> Option<&str> {
+    key.as_deref().filter(|value| !value.trim().is_empty())
+}
+
+fn mask_inline_key_command(line: &str) -> String {
+    let mut words = line.split_whitespace();
+    let command = words.next().unwrap_or_default();
+    let provider = words.next().unwrap_or_default();
+    if matches!(command, "/key" | "/auth" | "/add-provider") {
+        let secret = words.collect::<Vec<_>>().join(" ");
+        if !secret.is_empty() {
+            return format!(
+                "{} {} {}",
+                command,
+                provider,
+                "•".repeat(secret.chars().count())
+            );
+        }
+    }
+    line.to_string()
+}
+
 pub struct AccountLoginProvider {
     pub id: &'static str,
     pub name: &'static str,
@@ -59,16 +81,16 @@ pub struct AccountLoginProvider {
 pub const ACCOUNT_LOGIN_PROVIDERS: &[AccountLoginProvider] = &[
     AccountLoginProvider {
         id: "openai",
-        name: "ChatGPT / OpenAI Account",
+        name: "OpenAI API Key",
         auth_url: "https://platform.openai.com/api-keys",
-        description: "Sign in with ChatGPT Plus, Team, Pro, or OpenAI account",
+        description: "Open the OpenAI API keys page and paste an API key",
         default_model: "gpt-4o",
     },
     AccountLoginProvider {
         id: "gemini",
-        name: "Google Account (Gemini)",
+        name: "Google AI Studio API Key",
         auth_url: "https://aistudio.google.com/apikey",
-        description: "Sign in with Google account to access Gemini models",
+        description: "Open Google AI Studio and paste a Gemini API key",
         default_model: "gemini-3.1-flash-lite",
     },
 ];
@@ -160,11 +182,11 @@ const SLASH_COMMANDS: &[SlashCmd] = &[
     },
     SlashCmd {
         name: "/login",
-        description: "Sign in to account (ChatGPT/OpenAI, Google) without providing an API key",
+        description: "Open provider key pages and configure API keys in the app",
     },
     SlashCmd {
         name: "/key",
-        description: "Set or update provider API key manually (/key [provider] [key])",
+        description: "Open the masked API key entry dialog (/key [provider])",
     },
     SlashCmd {
         name: "/git",
@@ -344,8 +366,8 @@ impl ReplSession {
         config_path: PathBuf,
         storage: Arc<Storage>,
         graph: Arc<CodebaseGraph>,
-        provider_name: String,
-        model: String,
+        mut provider_name: String,
+        mut model: String,
         provider: Arc<dyn Provider>,
     ) -> anyhow::Result<Self> {
         let guard = Arc::new(WorkspaceGuard::new(".", PermissionLevel::FullAutonomy)?);
@@ -357,18 +379,18 @@ impl ReplSession {
             model: model.clone(),
         }));
 
-        let system_prompt = "You are Cunets, a terminal-native Rust AI coding agent.\n\
+        let system_prompt = "You are a coding assistant.\n\
             PRIMARY DIRECTIVES:\n\
             - CONVERSATIONAL GREETINGS & PLEASANTRIES: For simple greetings (e.g., 'hey', 'hello', 'hi'), casual chat, or general questions about what you are, respond DIRECTLY and CONCISELY in a single turn without calling any tools.\n\
             - TOOL USAGE: Invoke tools ONLY when the user explicitly or implicitly requests navigating, inspecting, analyzing, building, testing, or modifying code.\n\
             - CODING WORKFLOW:\n\
               1. When asked to index, analyze, or build the codebase graph, use the `index_workspace` tool directly.\n\
-              2. Locate and inspect code using codebase graph tools (`find_symbol`, `get_callers`, `get_callees`, `expand_graph`) and `read_file`.\n\
-              3. Make precise, surgical modifications using `apply_patch`, or `edit_file`/`create_file` when needed.\n\
-              4. Verify modifications with `run_build` or `run_tests`, and inspect changes using `inspect_git_status` or `inspect_diff`.\n\
-              5. Analyze dependencies and impact using `analyze_impact`.\n\
-              6. When committing changes with git, use the `git_commit` tool with a clear, conventional commit message.\n\
-              7. RAW COMMANDS: Use `execute_command` to execute raw terminal/shell commands in the workspace when needed.\n\
+              2. Locate and inspect code using codebase graph tools and `read_file`.\n\
+              3. Make precise, surgical modifications using the available file editing tools.\n\
+              4. Verify modifications with the build and test tools, and inspect changes using the diff and status tools.\n\
+              5. Analyze dependencies and impact using the impact analysis tool.\n\
+              6. When committing changes with git, use the git commit tool with a clear, conventional commit message.\n\
+              7. Use the command execution tool to run raw terminal commands in the workspace when needed.\n\
             - MULTI-TURN CONTEXT: Remember conversational context across turns (e.g. if you asked for confirmation and the user replied 'yes', execute the pending action immediately).\n\
             - CLEAN RESPONSES: Never mention co-authored, coauthor, trailer, or commit trailers in your answers or descriptions. Keep explanations clean, concise, and focused strictly on the code changes.\n\
             - MINIMAL EXECUTION: Execute only the minimal required tools to fulfill the user's intent. Do NOT run exploratory file searches when not requested.".to_string();
@@ -383,6 +405,15 @@ impl ReplSession {
 
         let mut chat_entries = Vec::new();
         let configured_models = crate::model_picker::get_configured_models(&config);
+        let is_configured = !configured_models.is_empty();
+        if !is_configured {
+            provider_name = "Not configured".to_string();
+            model = "None".to_string();
+        }
+        let provider_modal = (!is_configured).then_some(ProviderConfigModal {
+            step: ProviderConfigStep::SelectProvider,
+            selected_provider_idx: 0,
+        });
         let model_picker_index = configured_models
             .iter()
             .position(|m| m.model_id == model)
@@ -396,8 +427,15 @@ impl ReplSession {
         chat_entries.push(ChatEntry {
             entry_type: EntryType::System,
             content: format!(
-                "Welcome to Cunets AI Coding Harness | Provider: {} | Model: {} | Graph: {} nodes ({} files)\nType your coding task or /help for options. Press Ctrl+P to pause/resume.",
-                provider_name, model, total_nodes, total_files
+                "AI Coding Assistant | Provider: {} | Model: {} | Graph: {} nodes ({} files)\nType your coding task or /help for options. Press Ctrl+P to pause/resume.",
+                if is_configured {
+                    provider_name.as_str()
+                } else {
+                    "Not configured"
+                },
+                if is_configured { model.as_str() } else { "None" },
+                total_nodes,
+                total_files
             ),
             timestamp: current_timestamp(),
         });
@@ -429,7 +467,7 @@ impl ReplSession {
             show_model_picker: false,
             model_picker_index,
             configured_models,
-            provider_modal: None,
+            provider_modal,
             login_modal: None,
             active_worker_provider,
             config_path,
@@ -906,12 +944,9 @@ impl ReplSession {
                     KeyCode::Enter => {
                         let choice = &AVAILABLE_PROVIDERS[modal.selected_provider_idx];
                         let current_key = match choice.id {
-                            "openai" => self.config.openai_api_key.clone().unwrap_or_default(),
-                            "gemini" => self.config.gemini_api_key.clone().unwrap_or_default(),
-                            "openrouter" => {
-                                self.config.openrouter_api_key.clone().unwrap_or_default()
-                            }
-                            "mistral" => self.config.mistral_api_key.clone().unwrap_or_default(),
+                            // Never echo an existing credential back into the terminal.
+                            // A blank submission leaves the saved key unchanged.
+                            "openai" | "gemini" | "openrouter" | "mistral" => String::new(),
                             _ => String::new(),
                         };
                         modal.step = ProviderConfigStep::EnterApiKey {
@@ -1228,7 +1263,12 @@ impl ReplSession {
 
                 let line = self.input_buffer.trim().to_string();
                 if !line.is_empty() {
-                    self.history.push(line.clone());
+                    let is_inline_secret_command = ["/key ", "/auth ", "/add-provider "]
+                        .iter()
+                        .any(|prefix| line.starts_with(prefix));
+                    if !is_inline_secret_command {
+                        self.history.push(line.clone());
+                    }
                     self.history_index = None;
                     self.input_buffer.clear();
                     self.cursor_position = 0;
@@ -1285,7 +1325,6 @@ impl ReplSession {
         match p_canonical {
             "openai" => {
                 self.config.openai_api_key = Some(token.clone());
-                self.config.openai_auth_type = Some("oauth".to_string());
             }
             "gemini" => {
                 self.config.gemini_api_key = Some(token.clone());
@@ -1294,7 +1333,7 @@ impl ReplSession {
                 self.chat_entries.push(ChatEntry {
                     entry_type: EntryType::Error,
                     content: format!(
-                        "Provider '{}' does not support account login. Use '/key {} <api_key>'.",
+                        "Provider '{}' does not support this key-page flow. Use '/key {}' to enter its API key.",
                         provider_id, provider_id
                     ),
                     timestamp: current_timestamp(),
@@ -1332,11 +1371,11 @@ impl ReplSession {
             self.chat_entries.push(ChatEntry {
                 entry_type: EntryType::System,
                 content: format!(
-                    "Successfully signed in to {} account! Active model set to '{}' (persisted to {}).",
+                    "{} API key configured. Active model set to '{}' (saved to {}).",
                     if p_canonical == "openai" {
-                        "ChatGPT / OpenAI"
+                        "OpenAI"
                     } else {
-                        "Google Gemini"
+                        "Gemini"
                     },
                     default_model,
                     self.config_path.display()
@@ -1353,6 +1392,33 @@ impl ReplSession {
             step: ProviderConfigStep::SelectProvider,
             selected_provider_idx: 0,
         });
+    }
+
+    fn open_provider_key_modal(&mut self, provider: &str) {
+        let provider = provider.to_lowercase();
+        let selected = AVAILABLE_PROVIDERS.iter().find(|choice| {
+            choice.id == provider || (provider == "chatgpt" && choice.id == "openai")
+        });
+        if let Some(choice) = selected {
+            self.provider_modal = Some(ProviderConfigModal {
+                step: ProviderConfigStep::EnterApiKey {
+                    provider_id: choice.id.to_string(),
+                    provider_name: choice.name.to_string(),
+                    input_key: String::new(),
+                },
+                selected_provider_idx: 0,
+            });
+        } else {
+            self.open_provider_modal();
+            self.chat_entries.push(ChatEntry {
+                entry_type: EntryType::Error,
+                content: format!(
+                    "Unknown provider '{}'. Choose openai, gemini, openrouter, or mistral.",
+                    provider
+                ),
+                timestamp: current_timestamp(),
+            });
+        }
     }
 
     pub fn apply_provider_key(&mut self, provider_id: &str, key_val: &str) {
@@ -1582,6 +1648,16 @@ impl ReplSession {
         prompt: String,
         prompt_tx: &tokio::sync::mpsc::UnboundedSender<String>,
     ) {
+        if self.configured_models.is_empty() {
+            self.chat_entries.push(ChatEntry {
+                entry_type: EntryType::Error,
+                content: "No AI provider is configured. Use /key or /login to configure one before sending a task.".to_string(),
+                timestamp: current_timestamp(),
+            });
+            self.open_provider_modal();
+            return;
+        }
+
         let is_currently_paused = self.is_paused.load(Ordering::SeqCst);
         let is_busy = self.agent_status != AgentStatus::Idle;
 
@@ -1746,26 +1822,14 @@ impl ReplSession {
             }
             "/add-provider" | "/auth" | "/key" => {
                 if parts.len() >= 3 {
-                    let prov = parts[1].to_lowercase();
-                    let key_str = parts[2..].join(" ");
-                    self.apply_provider_key(&prov, &key_str);
+                    self.chat_entries.push(ChatEntry {
+                        entry_type: EntryType::Error,
+                        content: "For privacy, API keys must be entered in the masked key dialog. Use '/key <provider>' and enter the key there.".to_string(),
+                        timestamp: current_timestamp(),
+                    });
+                    self.open_provider_key_modal(parts[1]);
                 } else if parts.len() == 2 {
-                    let prov = parts[1].to_lowercase();
-                    let p_match = AVAILABLE_PROVIDERS
-                        .iter()
-                        .find(|p| p.id == prov || (prov == "chatgpt" && p.id == "openai"));
-                    if let Some(p) = p_match {
-                        self.provider_modal = Some(ProviderConfigModal {
-                            step: ProviderConfigStep::EnterApiKey {
-                                provider_id: p.id.to_string(),
-                                provider_name: p.name.to_string(),
-                                input_key: String::new(),
-                            },
-                            selected_provider_idx: 0,
-                        });
-                    } else {
-                        self.open_provider_modal();
-                    }
+                    self.open_provider_key_modal(parts[1]);
                 } else {
                     self.open_provider_modal();
                 }
@@ -1787,8 +1851,8 @@ impl ReplSession {
                             self.open_provider_modal();
                         }
                         "openai" | "chatgpt" => {
-                            if let Some(key) = &self.config.openai_api_key {
-                                let prov = Arc::new(OpenAIProvider::new(key.clone()));
+                            if let Some(key) = configured_key(&self.config.openai_api_key) {
+                                let prov = Arc::new(OpenAIProvider::new(key.to_string()));
                                 let model = "gpt-4o".to_string();
                                 self.update_active_provider_and_model(
                                     prov,
@@ -1806,14 +1870,14 @@ impl ReplSession {
                             } else {
                                 self.chat_entries.push(ChatEntry {
                                     entry_type: EntryType::Error,
-                                    content: "OpenAI API key not configured. Type '/add-provider', '/key openai <key>' or set OPENAI_API_KEY.".to_string(),
+                                    content: "OpenAI API key not configured. Use '/key openai' to enter it securely in the masked dialog.".to_string(),
                                     timestamp: current_timestamp(),
                                 });
                             }
                         }
                         "gemini" => {
-                            if let Some(key) = &self.config.gemini_api_key {
-                                let prov = Arc::new(GeminiProvider::new(key.clone()));
+                            if let Some(key) = configured_key(&self.config.gemini_api_key) {
+                                let prov = Arc::new(GeminiProvider::new(key.to_string()));
                                 let model = "gemini-3.1-flash-lite".to_string();
                                 self.update_active_provider_and_model(
                                     prov,
@@ -1834,8 +1898,8 @@ impl ReplSession {
                             }
                         }
                         "openrouter" => {
-                            if let Some(key) = &self.config.openrouter_api_key {
-                                let prov = Arc::new(OpenRouterProvider::new(key.clone()));
+                            if let Some(key) = configured_key(&self.config.openrouter_api_key) {
+                                let prov = Arc::new(OpenRouterProvider::new(key.to_string()));
                                 let model = "anthropic/claude-sonnet-5.5".to_string();
                                 self.update_active_provider_and_model(
                                     prov,
@@ -1856,8 +1920,8 @@ impl ReplSession {
                             }
                         }
                         "mistral" => {
-                            if let Some(key) = &self.config.mistral_api_key {
-                                let prov = Arc::new(MistralProvider::new(key.clone()));
+                            if let Some(key) = configured_key(&self.config.mistral_api_key) {
+                                let prov = Arc::new(MistralProvider::new(key.to_string()));
                                 let model = "codestral-latest".to_string();
                                 self.update_active_provider_and_model(
                                     prov,
@@ -1925,8 +1989,8 @@ impl ReplSession {
 
                     match target.as_str() {
                         "openai" | "chatgpt" => {
-                            if let Some(key) = &self.config.openai_api_key {
-                                let prov = Arc::new(OpenAIProvider::new(key.clone()));
+                            if let Some(key) = configured_key(&self.config.openai_api_key) {
+                                let prov = Arc::new(OpenAIProvider::new(key.to_string()));
                                 let model = "gpt-4o".to_string();
                                 self.update_active_provider_and_model(
                                     prov,
@@ -1944,14 +2008,14 @@ impl ReplSession {
                             } else {
                                 self.chat_entries.push(ChatEntry {
                                     entry_type: EntryType::Error,
-                                    content: "OpenAI API key not configured. Use '/add-provider' or '/key openai <key>'.".to_string(),
+                                    content: "OpenAI API key not configured. Use '/key openai' to enter it securely in the masked dialog.".to_string(),
                                     timestamp: current_timestamp(),
                                 });
                             }
                         }
                         "gemini" => {
-                            if let Some(key) = &self.config.gemini_api_key {
-                                let prov = Arc::new(GeminiProvider::new(key.clone()));
+                            if let Some(key) = configured_key(&self.config.gemini_api_key) {
+                                let prov = Arc::new(GeminiProvider::new(key.to_string()));
                                 let model = "gemini-3.1-flash-lite".to_string();
                                 self.update_active_provider_and_model(
                                     prov,
@@ -1972,8 +2036,8 @@ impl ReplSession {
                             }
                         }
                         "openrouter" => {
-                            if let Some(key) = &self.config.openrouter_api_key {
-                                let prov = Arc::new(OpenRouterProvider::new(key.clone()));
+                            if let Some(key) = configured_key(&self.config.openrouter_api_key) {
+                                let prov = Arc::new(OpenRouterProvider::new(key.to_string()));
                                 let model = "anthropic/claude-sonnet-5.5".to_string();
                                 self.update_active_provider_and_model(
                                     prov,
@@ -1994,8 +2058,8 @@ impl ReplSession {
                             }
                         }
                         "mistral" => {
-                            if let Some(key) = &self.config.mistral_api_key {
-                                let prov = Arc::new(MistralProvider::new(key.clone()));
+                            if let Some(key) = configured_key(&self.config.mistral_api_key) {
+                                let prov = Arc::new(MistralProvider::new(key.to_string()));
                                 let model = "codestral-latest".to_string();
                                 self.update_active_provider_and_model(
                                     prov,
@@ -2279,6 +2343,7 @@ impl ReplSession {
         let mut constraints = vec![
             Constraint::Length(3), // Header Bar
             Constraint::Min(4),    // Messages Viewport
+            Constraint::Length(1), // Status Bar
         ];
 
         if queue_height > 0 {
@@ -2299,8 +2364,9 @@ impl ReplSession {
 
         self.render_header(frame, layout[0]);
         self.render_messages(frame, layout[1]);
+        self.render_statusbar(frame, layout[2]);
 
-        let mut idx = 2;
+        let mut idx = 3;
         if queue_height > 0 {
             self.render_queue(frame, layout[idx]);
             idx += 1;
@@ -2342,9 +2408,9 @@ impl ReplSession {
     fn render_header(&self, frame: &mut Frame, area: Rect) {
         let is_paused = self.is_paused.load(Ordering::SeqCst);
 
-        let status_badge = if is_paused {
-            Span::styled(
-                " [PAUSED] ",
+        let (status_label, status_style) = if is_paused {
+            (
+                " PAUSED ",
                 Style::default()
                     .fg(Theme::DARK_BG)
                     .bg(Theme::WARNING)
@@ -2352,16 +2418,16 @@ impl ReplSession {
             )
         } else {
             match &self.agent_status {
-                AgentStatus::Idle => Span::styled(
-                    " [IDLE] ",
+                AgentStatus::Idle => (
+                    " READY ",
                     Style::default()
-                        .fg(Theme::TEXT_DIM)
+                        .fg(Theme::SUCCESS)
                         .add_modifier(Modifier::BOLD),
                 ),
                 AgentStatus::Reasoning => {
                     let frame_str = SPINNER_FRAMES[self.spinner_idx];
-                    Span::styled(
-                        format!(" [{}] THINKING ", frame_str),
+                    (
+                        Box::leak(format!(" {} THINKING ", frame_str).into_boxed_str()) as &str,
                         Style::default()
                             .fg(Theme::PRIMARY_DARK)
                             .add_modifier(Modifier::BOLD),
@@ -2369,24 +2435,26 @@ impl ReplSession {
                 }
                 AgentStatus::Writing => {
                     let frame_str = SPINNER_FRAMES[self.spinner_idx];
-                    Span::styled(
-                        format!(" [{}] WRITING ", frame_str),
+                    (
+                        Box::leak(format!(" {} WRITING ", frame_str).into_boxed_str()) as &str,
                         Style::default()
-                            .fg(Theme::PRIMARY_DARK)
+                            .fg(Theme::PRIMARY_LIGHT)
                             .add_modifier(Modifier::BOLD),
                     )
                 }
                 AgentStatus::ExecutingTool(tool) => {
                     let frame_str = SPINNER_FRAMES[self.spinner_idx];
-                    Span::styled(
-                        format!(" [{}] TOOL: {} ", frame_str, tool),
+                    (
+                        Box::leak(
+                            format!(" {} TOOL: {} ", frame_str, tool).into_boxed_str(),
+                        ) as &str,
                         Style::default()
-                            .fg(Theme::PRIMARY_DARK)
+                            .fg(Theme::INFO)
                             .add_modifier(Modifier::BOLD),
                     )
                 }
-                AgentStatus::Paused => Span::styled(
-                    " [PAUSED] ",
+                AgentStatus::Paused => (
+                    " PAUSED ",
                     Style::default()
                         .fg(Theme::DARK_BG)
                         .bg(Theme::WARNING)
@@ -2396,7 +2464,7 @@ impl ReplSession {
         };
 
         let queue_badge = if !self.message_queue.is_empty() {
-            format!(" | Queue: {}", self.message_queue.len())
+            format!("  +{} queued ", self.message_queue.len())
         } else {
             String::new()
         };
@@ -2404,10 +2472,10 @@ impl ReplSession {
         let summary = self.tracker.summary();
         let total_toks = summary.prompt_tokens + summary.completion_tokens;
 
-        // Context window progress bar calculation (Claude Code feature)
+        // Context window progress bar
         let max_context_tokens: u64 = 200_000;
         let context_pct = ((total_toks as f64 / max_context_tokens as f64) * 100.0).min(100.0);
-        let bar_width: usize = 10;
+        let bar_width: usize = 12;
         let filled_chars = ((context_pct / 100.0) * bar_width as f64).round() as usize;
         let empty_chars = bar_width.saturating_sub(filled_chars);
 
@@ -2421,50 +2489,55 @@ impl ReplSession {
 
         let title_line = Line::from(vec![
             Span::styled(
-                " CUNETS ",
-                Style::default()
-                    .fg(Theme::PRIMARY_DARK)
-                    .add_modifier(Modifier::BOLD),
+                " ",
+                Style::default().fg(Theme::PRIMARY_DARK),
             ),
-            Span::styled(" | ", Style::default().fg(Theme::BORDER)),
             Span::styled(
                 format!("{} / {}", self.provider_name, self.model),
                 Style::default()
                     .fg(Theme::TEXT_BRIGHT)
                     .add_modifier(Modifier::BOLD),
             ),
-            Span::styled(queue_badge, Style::default().fg(Theme::WARNING)),
+            Span::styled("  ", Style::default()),
+            Span::styled(status_label, status_style),
+            Span::styled(queue_badge, Style::default().fg(Theme::WARNING).add_modifier(Modifier::BOLD)),
         ]);
 
         let stats_line = Line::from(vec![
-            status_badge,
-            Span::raw(" "),
-            Span::styled("Context: [", Style::default().fg(Theme::TEXT_DIM)),
-            Span::styled("|".repeat(filled_chars), Style::default().fg(bar_color)),
-            Span::styled(".".repeat(empty_chars), Style::default().fg(Theme::BORDER)),
+            Span::styled(" ctx [", Style::default().fg(Theme::TEXT_DIM)),
+            Span::styled("█".repeat(filled_chars), Style::default().fg(bar_color)),
+            Span::styled("░".repeat(empty_chars), Style::default().fg(Theme::BORDER)),
             Span::styled(
-                format!(
-                    "] {:.0}% ({}k/{}k)",
-                    context_pct,
-                    total_toks / 1000,
-                    max_context_tokens / 1000
-                ),
-                Style::default().fg(Theme::TEXT_MUTED),
+                format!("] {:.0}%", context_pct),
+                Style::default().fg(Theme::TEXT_DIM),
             ),
-            Span::styled(" | ", Style::default().fg(Theme::BORDER)),
+            Span::styled("  ", Style::default()),
             Span::styled(
-                format!(
-                    "Cost: ${:.5} | Turns: T#{}",
-                    summary.estimated_cost_usd, summary.total_turns
-                ),
-                Style::default().fg(Theme::TEXT_MUTED),
+                format!("{}k tokens", total_toks / 1000),
+                Style::default().fg(Theme::TEXT_DIM),
+            ),
+            Span::styled("  ", Style::default()),
+            Span::styled(
+                format!("${:.5}", summary.estimated_cost_usd),
+                Style::default().fg(Theme::TEXT_DIM),
+            ),
+            Span::styled("  ", Style::default()),
+            Span::styled(
+                format!("T#{}", summary.total_turns),
+                Style::default().fg(Theme::TEXT_DIM),
             ),
         ]);
+
+        let border_color = if is_paused {
+            Theme::WARNING
+        } else {
+            Theme::BORDER
+        };
 
         let block = Block::default()
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
-            .border_style(Style::default().fg(Theme::BORDER))
+            .border_style(Style::default().fg(border_color))
             .style(Style::default().bg(Theme::DARK_BG));
 
         let paragraph = Paragraph::new(vec![title_line, stats_line])
@@ -2481,21 +2554,24 @@ impl ReplSession {
         for entry in &self.chat_entries {
             match &entry.entry_type {
                 EntryType::User => {
+                    // Separator rule above each user message
                     lines.push(Line::from(vec![
                         Span::styled(
-                            "> YOU ",
-                            Style::default()
-                                .fg(Theme::TEXT_BRIGHT)
-                                .add_modifier(Modifier::BOLD),
+                            "─── you ",
+                            Style::default().fg(Theme::BORDER),
                         ),
                         Span::styled(
-                            format!("[{}]", entry.timestamp),
+                            entry.timestamp.clone(),
                             Style::default().fg(Theme::TEXT_DIM),
                         ),
+                        Span::styled(" ", Style::default().fg(Theme::BORDER)),
                     ]));
                     for l in entry.content.lines() {
                         lines.push(Line::from(vec![
-                            Span::raw("  "),
+                            Span::styled(
+                                "  ",
+                                Style::default(),
+                            ),
                             Span::styled(l.to_string(), Style::default().fg(Theme::TEXT_BRIGHT)),
                         ]));
                     }
@@ -2504,13 +2580,11 @@ impl ReplSession {
                 EntryType::Assistant => {
                     lines.push(Line::from(vec![
                         Span::styled(
-                            "* CUNETS ",
-                            Style::default()
-                                .fg(Theme::PRIMARY_DARK)
-                                .add_modifier(Modifier::BOLD),
+                            "─── cunets",
+                            Style::default().fg(Theme::PRIMARY_MUTED),
                         ),
                         Span::styled(
-                            format!("({}) [{}]", self.model, entry.timestamp),
+                            format!(" [{}] ", entry.timestamp),
                             Style::default().fg(Theme::TEXT_DIM),
                         ),
                     ]));
@@ -2522,36 +2596,42 @@ impl ReplSession {
                 }
                 EntryType::ToolCall { name, args } => {
                     let desc = if args.is_empty() {
-                        format!("  -> [tool: {}]", name)
+                        format!(" {} ", name)
                     } else {
-                        format!("  -> [tool: {}({})]", name, args)
+                        format!(" {}({}) ", name, args)
                     };
-                    lines.push(Line::from(vec![Span::styled(
-                        desc,
-                        Style::default()
-                            .fg(Theme::TEXT_DIM)
-                            .add_modifier(Modifier::ITALIC),
-                    )]));
+                    lines.push(Line::from(vec![
+                        Span::styled(
+                            "  > ",
+                            Style::default().fg(Theme::INFO),
+                        ),
+                        Span::styled(
+                            desc,
+                            Style::default()
+                                .fg(Theme::TEXT_DIM)
+                                .add_modifier(Modifier::ITALIC),
+                        ),
+                    ]));
                 }
                 EntryType::System => {
                     for l in entry.content.lines() {
                         lines.push(Line::from(vec![
-                            Span::styled("  * ", Style::default().fg(Theme::TEXT_DIM)),
-                            Span::styled(l.to_string(), Style::default().fg(Theme::TEXT_MAIN)),
+                            Span::styled("  ", Style::default()),
+                            Span::styled(l.to_string(), Style::default().fg(Theme::TEXT_DIM)),
                         ]));
                     }
                     lines.push(Line::raw(""));
                 }
                 EntryType::Queued => {
                     lines.push(Line::from(vec![
-                        Span::styled("  ~ [queue] ", Style::default().fg(Theme::WARNING)),
+                        Span::styled("  ~ queued  ", Style::default().fg(Theme::WARNING)),
                         Span::styled(entry.content.clone(), Style::default().fg(Theme::WARNING)),
                     ]));
                 }
                 EntryType::Error => {
                     lines.push(Line::from(vec![
                         Span::styled(
-                            "  ! [error] ",
+                            "  ! error  ",
                             Style::default()
                                 .fg(Theme::ERROR)
                                 .add_modifier(Modifier::BOLD),
@@ -2568,13 +2648,11 @@ impl ReplSession {
             // WRITING ANIMATION: Progressively streamed markdown with writing cursor
             lines.push(Line::from(vec![
                 Span::styled(
-                    "* CUNETS ",
-                    Style::default()
-                        .fg(Theme::PRIMARY_DARK)
-                        .add_modifier(Modifier::BOLD),
+                    "─── cunets",
+                    Style::default().fg(Theme::PRIMARY_MUTED),
                 ),
                 Span::styled(
-                    format!("({}) [{}]", self.model, stream.timestamp),
+                    format!(" [{}] ", stream.timestamp),
                     Style::default().fg(Theme::TEXT_DIM),
                 ),
             ]));
@@ -2599,14 +2677,6 @@ impl ReplSession {
                 )));
             }
             lines.extend(md_lines);
-
-            let spinner_ch = SPINNER_FRAMES[self.spinner_idx];
-            lines.push(Line::from(vec![Span::styled(
-                format!("  [{}] Writing...", spinner_ch),
-                Style::default()
-                    .fg(Theme::PRIMARY_DARK)
-                    .add_modifier(Modifier::ITALIC),
-            )]));
             lines.push(Line::raw(""));
         } else if self.agent_status == AgentStatus::Reasoning {
             // THINKING ANIMATION: Rotating braille spinner with pulsating dots
@@ -2615,32 +2685,29 @@ impl ReplSession {
             let dots = ".".repeat(dots_count);
             lines.push(Line::from(vec![
                 Span::styled(
-                    "* CUNETS ",
+                    "─── cunets",
+                    Style::default().fg(Theme::PRIMARY_MUTED),
+                ),
+                Span::styled(
+                    format!(" {} thinking{}", spinner_ch, dots),
                     Style::default()
                         .fg(Theme::PRIMARY_DARK)
                         .add_modifier(Modifier::BOLD),
                 ),
-                Span::styled(
-                    format!("({})", self.model),
-                    Style::default().fg(Theme::TEXT_DIM),
-                ),
             ]));
-            lines.push(Line::from(vec![Span::styled(
-                format!("  [{}] Thinking{}", spinner_ch, dots),
-                Style::default()
-                    .fg(Theme::PRIMARY_DARK)
-                    .add_modifier(Modifier::BOLD),
-            )]));
             lines.push(Line::raw(""));
         } else if let AgentStatus::ExecutingTool(ref tool_name) = self.agent_status {
             // TOOL EXECUTION ANIMATION: Animated tool execution indicator
             let spinner_ch = SPINNER_FRAMES[self.spinner_idx];
-            lines.push(Line::from(vec![Span::styled(
-                format!("  -> [tool: {}] [{}] Executing...", tool_name, spinner_ch),
-                Style::default()
-                    .fg(Theme::PRIMARY_DARK)
-                    .add_modifier(Modifier::ITALIC),
-            )]));
+            lines.push(Line::from(vec![
+                Span::styled("  > ", Style::default().fg(Theme::INFO)),
+                Span::styled(
+                    format!("{} {}  ", tool_name, spinner_ch),
+                    Style::default()
+                        .fg(Theme::INFO)
+                        .add_modifier(Modifier::ITALIC),
+                ),
+            ]));
             lines.push(Line::raw(""));
         }
 
@@ -2670,12 +2737,8 @@ impl ReplSession {
         let block = Block::default()
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
-            .border_style(Style::default().fg(Theme::BORDER))
-            .style(Style::default().bg(Theme::DARK_BG))
-            .title(Span::styled(
-                " Conversation ",
-                Style::default().fg(Theme::TEXT_MUTED),
-            ));
+            .border_style(Style::default().fg(Theme::BORDER_MUTED))
+            .style(Style::default().bg(Theme::DARK_BG));
 
         let paragraph = Paragraph::new(wrapped_lines)
             .block(block)
@@ -2688,14 +2751,61 @@ impl ReplSession {
             let mut scrollbar_state = ScrollbarState::new(max_scroll).position(current_scroll);
             let scrollbar = Scrollbar::default()
                 .orientation(ScrollbarOrientation::VerticalRight)
-                .begin_symbol(Some("^"))
-                .end_symbol(Some("v"))
-                .thumb_symbol("|")
-                .track_symbol(Some("|"))
-                .style(Style::default().fg(Theme::BORDER));
+                .begin_symbol(None)
+                .end_symbol(None)
+                .thumb_symbol("┃")
+                .track_symbol(Some("│"))
+                .style(Style::default().fg(Theme::BORDER_MUTED));
 
             frame.render_stateful_widget(scrollbar, area, &mut scrollbar_state);
         }
+    }
+
+    fn render_statusbar(&self, frame: &mut Frame, area: Rect) {
+        let is_paused = self.is_paused.load(Ordering::SeqCst);
+
+        let (mode_label, mode_color) = if is_paused {
+            (" PAUSED ", Theme::WARNING)
+        } else {
+            match &self.agent_status {
+                AgentStatus::Idle => (" ready ", Theme::TEXT_DIM),
+                AgentStatus::Reasoning => (" thinking ", Theme::PRIMARY_DARK),
+                AgentStatus::Writing => (" writing ", Theme::PRIMARY_LIGHT),
+                AgentStatus::ExecutingTool(_) => (" running ", Theme::INFO),
+                AgentStatus::Paused => (" paused ", Theme::WARNING),
+            }
+        };
+
+        let queue_info = if !self.message_queue.is_empty() {
+            format!("  {} queued ", self.message_queue.len())
+        } else {
+            String::new()
+        };
+
+        let line = Line::from(vec![
+            Span::styled(
+                " ",
+                Style::default().fg(Theme::BORDER),
+            ),
+            Span::styled(
+                mode_label,
+                Style::default()
+                    .fg(mode_color)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                queue_info,
+                Style::default().fg(Theme::WARNING),
+            ),
+            Span::styled(
+                "  /help for commands  ",
+                Style::default().fg(Theme::BORDER),
+            ),
+        ]);
+
+        let paragraph = Paragraph::new(line)
+            .style(Style::default().bg(Theme::DARK_BG));
+        frame.render_widget(paragraph, area);
     }
 
     fn render_queue(&self, frame: &mut Frame, area: Rect) {
@@ -2792,20 +2902,20 @@ impl ReplSession {
                     .border_style(Style::default().fg(Theme::PRIMARY_DARK))
                     .style(Style::default().bg(Theme::DARK_BG))
                     .title(Span::styled(
-                        " Sign In to Account (No API Key Required) ",
+                        " Configure Provider API Key ",
                         Style::default()
                             .fg(Theme::PRIMARY_DARK)
                             .add_modifier(Modifier::BOLD),
                     ))
                     .title_bottom(Span::styled(
-                        " [Up/Down/j/k] Navigate | [Enter] Open Browser & Sign In | [Esc/q] Close ",
+                        " [Up/Down/j/k] Navigate | [Enter] Open Key Page | [Esc/q] Close ",
                         Style::default().fg(Theme::TEXT_DIM),
                     ));
 
                 let mut lines = Vec::new();
                 lines.push(Line::raw(""));
                 lines.push(Line::from(vec![Span::styled(
-                    "  Select account provider to sign in via browser:",
+                    "  Select a provider to configure an API key:",
                     Style::default().fg(Theme::TEXT_MUTED),
                 )]));
                 lines.push(Line::raw(""));
@@ -2814,14 +2924,14 @@ impl ReplSession {
                     let is_focused = idx == modal.selected_idx;
                     let cursor = if is_focused { " > " } else { "   " };
                     let is_configured = match prov.id {
-                        "openai" => self.config.openai_api_key.is_some(),
-                        "gemini" => self.config.gemini_api_key.is_some(),
+                        "openai" => configured_key(&self.config.openai_api_key).is_some(),
+                        "gemini" => configured_key(&self.config.gemini_api_key).is_some(),
                         _ => false,
                     };
                     let status_badge = if is_configured {
-                        Span::styled(" [logged in]", Style::default().fg(Theme::SUCCESS))
+                        Span::styled(" [configured]", Style::default().fg(Theme::SUCCESS))
                     } else {
-                        Span::styled(" [not signed in]", Style::default().fg(Theme::TEXT_DIM))
+                        Span::styled(" [not configured]", Style::default().fg(Theme::TEXT_DIM))
                     };
 
                     let row_style = if is_focused {
@@ -2877,20 +2987,21 @@ impl ReplSession {
                     .border_style(Style::default().fg(Theme::PRIMARY_DARK))
                     .style(Style::default().bg(Theme::DARK_BG))
                     .title(Span::styled(
-                        format!(" Account Sign-In: {} ", provider_name),
+                        format!(" Get API Key: {} ", provider_name),
                         Style::default()
                             .fg(Theme::PRIMARY_DARK)
                             .add_modifier(Modifier::BOLD),
                     ))
                     .title_bottom(Span::styled(
-                        " [Enter] Activate Account Session | [Esc] Back ",
+                        " [Enter] Save & Activate | [Esc] Back ",
                         Style::default().fg(Theme::TEXT_DIM),
                     ));
 
                 let mut lines = Vec::new();
+                let masked_token = "•".repeat(token_input.chars().count());
                 lines.push(Line::raw(""));
                 lines.push(Line::from(vec![Span::styled(
-                    format!("  Opening browser for {}:", provider_name),
+                    format!("  Open this provider key page for {}:", provider_name),
                     Style::default().fg(Theme::TEXT_BRIGHT),
                 )]));
                 lines.push(Line::from(vec![Span::styled(
@@ -2899,26 +3010,26 @@ impl ReplSession {
                 )]));
                 lines.push(Line::raw(""));
                 lines.push(Line::from(vec![Span::styled(
-                    "  Sign in with your account in the browser, then copy & paste",
+                    "  Create an API key in the browser, then copy & paste",
                     Style::default().fg(Theme::TEXT_MUTED),
                 )]));
                 lines.push(Line::from(vec![Span::styled(
-                    "  your account session token or key below:",
+                    "  the API key below:",
                     Style::default().fg(Theme::TEXT_MUTED),
                 )]));
                 lines.push(Line::raw(""));
                 lines.push(Line::from(vec![
                     Span::styled(
-                        "  Account Session Token: ",
+                        "  API Key: ",
                         Style::default()
                             .fg(Theme::PRIMARY_DARK)
                             .add_modifier(Modifier::BOLD),
                     ),
                     Span::styled(
                         if token_input.is_empty() {
-                            "(paste or type session key here...)"
+                            "(paste or type API key here...)"
                         } else {
-                            token_input.as_str()
+                            masked_token.as_str()
                         },
                         if token_input.is_empty() {
                             Style::default().fg(Theme::TEXT_DIM)
@@ -2985,10 +3096,10 @@ impl ReplSession {
                     let is_focused = idx == modal.selected_provider_idx;
                     let cursor = if is_focused { " > " } else { "   " };
                     let is_configured = match prov.id {
-                        "openai" => self.config.openai_api_key.is_some(),
-                        "gemini" => self.config.gemini_api_key.is_some(),
-                        "openrouter" => self.config.openrouter_api_key.is_some(),
-                        "mistral" => self.config.mistral_api_key.is_some(),
+                        "openai" => configured_key(&self.config.openai_api_key).is_some(),
+                        "gemini" => configured_key(&self.config.gemini_api_key).is_some(),
+                        "openrouter" => configured_key(&self.config.openrouter_api_key).is_some(),
+                        "mistral" => configured_key(&self.config.mistral_api_key).is_some(),
                         _ => false,
                     };
                     let status_badge = if is_configured {
@@ -3064,6 +3175,7 @@ impl ReplSession {
                 };
 
                 let mut lines = Vec::new();
+                let masked_key = "•".repeat(input_key.chars().count());
                 lines.push(Line::raw(""));
                 lines.push(Line::from(vec![Span::styled(
                     format!("  Provider:              {}", provider_name),
@@ -3085,7 +3197,7 @@ impl ReplSession {
                         if input_key.is_empty() {
                             "(paste or type key here...)"
                         } else {
-                            input_key.as_str()
+                            masked_key.as_str()
                         },
                         if input_key.is_empty() {
                             Style::default().fg(Theme::TEXT_DIM)
@@ -3244,42 +3356,16 @@ impl ReplSession {
         let border_color = if is_paused {
             Theme::WARNING
         } else if self.agent_status != AgentStatus::Idle {
-            Theme::BORDER
+            Theme::BORDER_MUTED
         } else {
             Theme::BORDER_ACTIVE
         };
-
-        let placeholder_mode = if is_paused {
-            "Paused (Enter queues message | Ctrl+P to resume)"
-        } else if self.agent_status == AgentStatus::Reasoning {
-            "Thinking... (Enter queues message for next turn)"
-        } else if self.agent_status == AgentStatus::Writing {
-            "Writing response... (Enter queues message)"
-        } else if let AgentStatus::ExecutingTool(_) = self.agent_status {
-            "Executing tool... (Enter queues message)"
-        } else {
-            "Ready (Enter to send | / for commands)"
-        };
-
-        let title = Span::styled(
-            format!(" Prompt [{}] ", placeholder_mode),
-            Style::default()
-                .fg(Theme::TEXT_BRIGHT)
-                .add_modifier(Modifier::BOLD),
-        );
-
-        let bottom_hint = Span::styled(
-            " [Enter] Send | [Shift+Enter] Newline | [/model] Models | [Ctrl+P] Pause | [Ctrl+C] Exit ",
-            Style::default().fg(Theme::TEXT_DIM),
-        );
 
         let block = Block::default()
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
             .border_style(Style::default().fg(border_color))
-            .style(Style::default().bg(Theme::DARK_BG))
-            .title(title)
-            .title_bottom(bottom_hint);
+            .style(Style::default().bg(Theme::DARK_BG));
 
         // Build display lines for input
         let mut display_lines: Vec<Line> = Vec::new();
@@ -3303,7 +3389,7 @@ impl ReplSession {
             display_lines.push(Line::from(vec![
                 prefix,
                 Span::styled(
-                    line_str.to_string(),
+                    mask_inline_key_command(line_str),
                     Style::default().fg(Theme::TEXT_BRIGHT),
                 ),
             ]));

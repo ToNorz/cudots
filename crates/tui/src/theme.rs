@@ -135,8 +135,8 @@ impl Theme {
         "\
 Available commands:
   /help           Show available commands
-  /login          Sign in to account (ChatGPT/OpenAI, Google) without an API key
-  /key <p> <k>    Set or update provider API key manually (/key [provider] [key])
+  /login          Open a provider API key page and enter the key in the app
+  /key <provider> Enter a provider API key in the masked in-app dialog
   /git            Git operations (/git status, /git commit <msg>, /git log, /git diff)
   /run <cmd>      Run raw terminal command in workspace
   /graph          Show codebase graph metrics
