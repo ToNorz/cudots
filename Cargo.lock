@@ -430,6 +430,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "dev-bench"
+version = "0.1.0"
+dependencies = [
+ "context",
+ "cunets_core",
+ "serde_json",
+]
+
+[[package]]
 name = "digest"
 version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"

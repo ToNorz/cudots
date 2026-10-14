@@ -1,0 +1,11 @@
+[package]
+name = "dev-bench"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+cunets_core = { path = "../cunets_core" }
+context = { path = "../context" }
+serde_json = { workspace = true }
+
