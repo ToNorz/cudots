@@ -249,7 +249,7 @@ fn render_dialog_frame(
     let area = f.area();
 
     // Background fill pure black
-    let bg_block = Block::default().style(Style::default().bg(Theme::DARK_BG));
+    let bg_block = Block::default().style(Style::default().bg(Theme::dark_bg()));
     f.render_widget(bg_block, area);
 
     // Center dialog card
@@ -269,87 +269,90 @@ fn render_dialog_frame(
         let block = Block::default()
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
-            .border_style(Style::default().fg(Theme::WARNING))
-            .style(Style::default().bg(Theme::DARK_BG))
+            .border_style(Style::default().fg(Theme::warning()))
+            .style(Style::default().bg(Theme::dark_bg()))
             .title(Span::styled(
                 " No Configured Providers Found ",
                 Style::default()
-                    .fg(Theme::WARNING)
+                    .fg(Theme::warning())
                     .add_modifier(Modifier::BOLD),
             ))
             .title_bottom(Span::styled(
                 " [Esc/q] Exit ",
-                Style::default().fg(Theme::TEXT_DIM),
+                Style::default().fg(Theme::text_dim()),
             ));
 
         let text = vec![
             Line::raw(""),
             Line::from(vec![Span::styled(
                 "  No AI provider API keys are configured.",
-                Style::default().fg(Theme::TEXT_BRIGHT),
+                Style::default().fg(Theme::text_bright()),
             )]),
             Line::raw(""),
             Line::from(vec![Span::styled(
                 "  Configure a provider key in the main app using the masked setup dialog:",
-                Style::default().fg(Theme::TEXT_MUTED),
+                Style::default().fg(Theme::text_muted()),
             )]),
             Line::from(vec![
-                Span::styled("    * Open the app: ", Style::default().fg(Theme::PRIMARY)),
+                Span::styled(
+                    "    * Open the app: ",
+                    Style::default().fg(Theme::primary()),
+                ),
                 Span::styled(
                     "cunets  (then choose OpenAI, Gemini, OpenRouter, or Mistral)",
-                    Style::default().fg(Theme::TEXT_BRIGHT),
+                    Style::default().fg(Theme::text_bright()),
                 ),
             ]),
             Line::raw(""),
             Line::from(vec![Span::styled(
                 "  Or configure an API key manually:",
-                Style::default().fg(Theme::TEXT_MUTED),
+                Style::default().fg(Theme::text_muted()),
             )]),
             Line::raw(""),
             Line::from(vec![
                 Span::styled(
                     "    * OpenAI / ChatGPT: ",
-                    Style::default().fg(Theme::PRIMARY),
+                    Style::default().fg(Theme::primary()),
                 ),
                 Span::styled(
                     "cunets config set-key openai <KEY>",
-                    Style::default().fg(Theme::TEXT_BRIGHT),
+                    Style::default().fg(Theme::text_bright()),
                 ),
             ]),
             Line::from(vec![
                 Span::styled(
                     "    * Google Gemini:   ",
-                    Style::default().fg(Theme::PRIMARY),
+                    Style::default().fg(Theme::primary()),
                 ),
                 Span::styled(
                     "cunets config set-key gemini <KEY>",
-                    Style::default().fg(Theme::TEXT_BRIGHT),
+                    Style::default().fg(Theme::text_bright()),
                 ),
             ]),
             Line::from(vec![
                 Span::styled(
                     "    * OpenRouter:      ",
-                    Style::default().fg(Theme::PRIMARY),
+                    Style::default().fg(Theme::primary()),
                 ),
                 Span::styled(
                     "cunets config set-key openrouter <KEY>",
-                    Style::default().fg(Theme::TEXT_BRIGHT),
+                    Style::default().fg(Theme::text_bright()),
                 ),
             ]),
             Line::from(vec![
                 Span::styled(
                     "    * Mistral:         ",
-                    Style::default().fg(Theme::PRIMARY),
+                    Style::default().fg(Theme::primary()),
                 ),
                 Span::styled(
                     "cunets config set-key mistral <KEY>",
-                    Style::default().fg(Theme::TEXT_BRIGHT),
+                    Style::default().fg(Theme::text_bright()),
                 ),
             ]),
             Line::raw(""),
             Line::from(vec![Span::styled(
                 "  Press Esc or q to exit.",
-                Style::default().fg(Theme::TEXT_DIM),
+                Style::default().fg(Theme::text_dim()),
             )]),
         ];
 
@@ -361,17 +364,17 @@ fn render_dialog_frame(
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(Theme::PRIMARY_DARK))
-        .style(Style::default().bg(Theme::DARK_BG))
+        .border_style(Style::default().fg(Theme::primary_dark()))
+        .style(Style::default().bg(Theme::dark_bg()))
         .title(Span::styled(
             " Select Model (Configured Providers) ",
             Style::default()
-                .fg(Theme::PRIMARY_DARK)
+                .fg(Theme::primary_dark())
                 .add_modifier(Modifier::BOLD),
         ))
         .title_bottom(Span::styled(
             " [Up/Down/j/k] Navigate | [Enter] Select | [l] Account Login | [k] Set API Key | [Esc/q] Cancel ",
-            Style::default().fg(Theme::TEXT_DIM),
+            Style::default().fg(Theme::text_dim()),
         ));
 
     let active_model = config.default_model.as_deref().unwrap_or("");
@@ -394,7 +397,7 @@ fn render_dialog_frame(
             lines.push(Line::from(vec![Span::styled(
                 format!("  -- {} -------------------------", provider_name),
                 Style::default()
-                    .fg(Theme::PRIMARY_DARK)
+                    .fg(Theme::primary_dark())
                     .add_modifier(Modifier::BOLD),
             )]));
         }
@@ -407,11 +410,11 @@ fn render_dialog_frame(
 
         let row_style = if is_focused {
             Style::default()
-                .fg(Theme::TEXT_BRIGHT)
-                .bg(Theme::HOVER_BG)
+                .fg(Theme::text_bright())
+                .bg(Theme::hover_bg())
                 .add_modifier(Modifier::BOLD)
         } else {
-            Style::default().fg(Theme::TEXT_MAIN)
+            Style::default().fg(Theme::text_main())
         };
 
         lines.push(Line::from(vec![
@@ -419,31 +422,33 @@ fn render_dialog_frame(
                 cursor_str,
                 if is_focused {
                     Style::default()
-                        .fg(Theme::PRIMARY_DARK)
-                        .bg(Theme::HOVER_BG)
+                        .fg(Theme::primary_dark())
+                        .bg(Theme::hover_bg())
                         .add_modifier(Modifier::BOLD)
                 } else {
-                    Style::default().fg(Theme::TEXT_DIM)
+                    Style::default().fg(Theme::text_dim())
                 },
             ),
             Span::styled(format!("{:<30}", opt.model_id), row_style),
             Span::styled(
                 format!(" {}", opt.description),
                 if is_focused {
-                    Style::default().fg(Theme::TEXT_BRIGHT).bg(Theme::HOVER_BG)
+                    Style::default()
+                        .fg(Theme::text_bright())
+                        .bg(Theme::hover_bg())
                 } else {
-                    Style::default().fg(Theme::TEXT_MUTED)
+                    Style::default().fg(Theme::text_muted())
                 },
             ),
             Span::styled(
                 active_badge,
                 if is_focused {
                     Style::default()
-                        .fg(Theme::SUCCESS)
-                        .bg(Theme::HOVER_BG)
+                        .fg(Theme::success())
+                        .bg(Theme::hover_bg())
                         .add_modifier(Modifier::BOLD)
                 } else {
-                    Style::default().fg(Theme::SUCCESS)
+                    Style::default().fg(Theme::success())
                 },
             ),
         ]));

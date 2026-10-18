@@ -83,6 +83,8 @@ pub struct ChatRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tools: Option<Vec<ChatTool>>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_choice: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub temperature: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_tokens: Option<u32>,
@@ -310,10 +312,12 @@ impl Provider for OpenAIProvider {
             (request.temperature, self.max_tokens, None)
         };
 
+        let tool_choice = tools.as_ref().map(|_| "auto".to_string());
         let chat_req = ChatRequest {
             model: request.model.clone(),
             messages: chat_messages,
             tools,
+            tool_choice,
             temperature,
             max_tokens,
             max_completion_tokens,

@@ -25,6 +25,9 @@ pub struct Config {
     pub verification_sandbox_mode: Option<String>,
     #[serde(default)]
     pub verification_network_enabled: Option<bool>,
+    /// Active color theme slug. Missing values use Night.
+    #[serde(default)]
+    pub theme: Option<String>,
 }
 
 impl Config {
@@ -215,6 +218,7 @@ impl Config {
         fill!(verification_total_timeout_secs);
         fill!(verification_sandbox_mode);
         fill!(verification_network_enabled);
+        fill!(theme);
     }
 
     pub fn load_from_file(path: &Path) -> Result<Self, CunetsError> {
@@ -223,10 +227,7 @@ impl Config {
         }
 
         let content = fs::read_to_string(path).map_err(|e| {
-            CunetsError::ConfigError(format!(
-                "Failed to read configuration: {}",
-                e.kind()
-            ))
+            CunetsError::ConfigError(format!("Failed to read configuration: {}", e.kind()))
         })?;
 
         let cfg: Config = serde_json::from_str(&content).map_err(|_| {
@@ -294,6 +295,9 @@ impl Config {
                 if self.verification_network_enabled.is_some() {
                     merged.verification_network_enabled = self.verification_network_enabled;
                 }
+                if self.theme.is_some() {
+                    merged.theme = self.theme.clone();
+                }
                 merged
             } else {
                 self.clone()
@@ -306,10 +310,7 @@ impl Config {
             .map_err(|_| CunetsError::ConfigError("Failed to encode configuration.".to_string()))?;
 
         fs::write(path, json).map_err(|e| {
-            CunetsError::ConfigError(format!(
-                "Failed to write configuration: {}",
-                e.kind()
-            ))
+            CunetsError::ConfigError(format!("Failed to write configuration: {}", e.kind()))
         })?;
 
         #[cfg(unix)]

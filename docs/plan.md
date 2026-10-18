@@ -73,5 +73,5 @@
 - **Goal**: Terminal-native interfaces matching modern developer workflows.
 - **Acceptance Criteria**:
   - [x] Claude-style inline interactive REPL (`crates/tui/src/repl.rs`) with live spinners, session banner, and turn statistics badges.
-  - [x] Interactive slash commands: `/help`, `/graph`, `/impact`, `/callers`, `/callees`, `/index`, `/model`, `/provider`, `/stats`, `/dashboard`, `/clear`, `/exit`.
+  - [x] Interactive slash commands: `/help`, `/graph`, `/impact`, `/callers`, `/callees`, `/index`, `/model`, `/provider`, `/stats`, `/dashboard`, `/themes`, `/clear`, `/exit`.
   - [x] Full-screen Ratatui split-view dashboard (`cunets dashboard` in `crates/tui/src/dashboard.rs`) for browsing codebase graph nodes, inspect callers/callees, and impact analysis with keyboard navigation.

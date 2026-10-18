@@ -7,7 +7,7 @@ use ratatui::{
 pub struct MarkdownRenderer;
 
 impl MarkdownRenderer {
-    /// Render markdown text into ratatui Lines with black-deep purple styling.
+    /// Render markdown text into ratatui Lines using the active theme.
     /// NEVER uses any emojis.
     pub fn render(content: &str) -> Vec<Line<'static>> {
         let mut lines = Vec::new();
@@ -25,7 +25,7 @@ impl MarkdownRenderer {
                     code_lang.clear();
                     lines.push(Line::from(vec![Span::styled(
                         "  +------------------------------------------------",
-                        Style::default().fg(Theme::BORDER),
+                        Style::default().fg(Theme::border()),
                     )]));
                 } else {
                     // Opening fence
@@ -41,7 +41,7 @@ impl MarkdownRenderer {
                     lines.push(Line::from(vec![Span::styled(
                         header,
                         Style::default()
-                            .fg(Theme::PRIMARY_DARK)
+                            .fg(Theme::primary_dark())
                             .add_modifier(Modifier::BOLD),
                     )]));
                 }
@@ -71,7 +71,7 @@ impl MarkdownRenderer {
             {
                 lines.push(Line::from(vec![Span::styled(
                     "  ------------------------------------------------",
-                    Style::default().fg(Theme::BORDER),
+                    Style::default().fg(Theme::border()),
                 )]));
                 continue;
             }
@@ -83,13 +83,13 @@ impl MarkdownRenderer {
                     Span::styled(
                         "  ## ",
                         Style::default()
-                            .fg(Theme::PRIMARY_DARK)
+                            .fg(Theme::primary_dark())
                             .add_modifier(Modifier::BOLD),
                     ),
                     Span::styled(
                         text.to_string(),
                         Style::default()
-                            .fg(Theme::TEXT_BRIGHT)
+                            .fg(Theme::text_bright())
                             .add_modifier(Modifier::BOLD),
                     ),
                 ]));
@@ -101,13 +101,13 @@ impl MarkdownRenderer {
                     Span::styled(
                         "  ### ",
                         Style::default()
-                            .fg(Theme::PRIMARY_DARK)
+                            .fg(Theme::primary_dark())
                             .add_modifier(Modifier::BOLD),
                     ),
                     Span::styled(
                         text.to_string(),
                         Style::default()
-                            .fg(Theme::TEXT_BRIGHT)
+                            .fg(Theme::text_bright())
                             .add_modifier(Modifier::BOLD),
                     ),
                 ]));
@@ -119,13 +119,13 @@ impl MarkdownRenderer {
                     Span::styled(
                         "  #### ",
                         Style::default()
-                            .fg(Theme::PRIMARY_MUTED)
+                            .fg(Theme::primary_muted())
                             .add_modifier(Modifier::BOLD),
                     ),
                     Span::styled(
                         text.to_string(),
                         Style::default()
-                            .fg(Theme::TEXT_MAIN)
+                            .fg(Theme::text_bright())
                             .add_modifier(Modifier::BOLD),
                     ),
                 ]));
@@ -137,10 +137,15 @@ impl MarkdownRenderer {
                     Span::styled(
                         "  ##### ",
                         Style::default()
-                            .fg(Theme::TEXT_MUTED)
+                            .fg(Theme::text_muted())
                             .add_modifier(Modifier::BOLD),
                     ),
-                    Span::styled(text.to_string(), Style::default().fg(Theme::TEXT_MAIN)),
+                    Span::styled(
+                        text.to_string(),
+                        Style::default()
+                            .fg(Theme::text_bright())
+                            .add_modifier(Modifier::BOLD),
+                    ),
                 ]));
                 continue;
             }
@@ -149,11 +154,11 @@ impl MarkdownRenderer {
             if trimmed.starts_with("> ") {
                 let text = trimmed.strip_prefix("> ").unwrap_or(trimmed);
                 lines.push(Line::from(vec![
-                    Span::styled("  | ", Style::default().fg(Theme::PRIMARY_DARK)),
+                    Span::styled("  | ", Style::default().fg(Theme::primary_dark())),
                     Span::styled(
                         text.to_string(),
                         Style::default()
-                            .fg(Theme::TEXT_MUTED)
+                            .fg(Theme::text_muted())
                             .add_modifier(Modifier::ITALIC),
                     ),
                 ]));
@@ -173,7 +178,7 @@ impl MarkdownRenderer {
                     Span::styled(
                         "* ",
                         Style::default()
-                            .fg(Theme::PRIMARY_DARK)
+                            .fg(Theme::primary_dark())
                             .add_modifier(Modifier::BOLD),
                     ),
                 ];
@@ -194,7 +199,7 @@ impl MarkdownRenderer {
                         Span::styled(
                             format!("{}. ", num_part),
                             Style::default()
-                                .fg(Theme::PRIMARY_MUTED)
+                                .fg(Theme::primary_muted())
                                 .add_modifier(Modifier::BOLD),
                         ),
                     ];
@@ -207,20 +212,20 @@ impl MarkdownRenderer {
             // Diff lines
             if trimmed.starts_with('+') && !trimmed.starts_with("+++") {
                 lines.push(Line::from(vec![
-                    Span::styled("  + ", Style::default().fg(Theme::DIFF_ADD)),
+                    Span::styled("  + ", Style::default().fg(Theme::diff_add())),
                     Span::styled(
                         trimmed[1..].to_string(),
-                        Style::default().fg(Theme::DIFF_ADD),
+                        Style::default().fg(Theme::diff_add()),
                     ),
                 ]));
                 continue;
             }
             if trimmed.starts_with('-') && !trimmed.starts_with("---") {
                 lines.push(Line::from(vec![
-                    Span::styled("  - ", Style::default().fg(Theme::DIFF_REMOVE)),
+                    Span::styled("  - ", Style::default().fg(Theme::diff_remove())),
                     Span::styled(
                         trimmed[1..].to_string(),
-                        Style::default().fg(Theme::DIFF_REMOVE),
+                        Style::default().fg(Theme::diff_remove()),
                     ),
                 ]));
                 continue;
@@ -229,7 +234,7 @@ impl MarkdownRenderer {
                 lines.push(Line::from(vec![Span::styled(
                     format!("  {}", trimmed),
                     Style::default()
-                        .fg(Theme::DIFF_HUNK)
+                        .fg(Theme::diff_hunk())
                         .add_modifier(Modifier::BOLD),
                 )]));
                 continue;
@@ -245,7 +250,7 @@ impl MarkdownRenderer {
         if in_code_block {
             lines.push(Line::from(vec![Span::styled(
                 "  +------------------------------------------------",
-                Style::default().fg(Theme::BORDER),
+                Style::default().fg(Theme::border()),
             )]));
         }
 
@@ -259,11 +264,11 @@ impl MarkdownRenderer {
         // Comments
         if trimmed.starts_with("//") || trimmed.starts_with('#') || trimmed.starts_with("--") {
             return Line::from(vec![
-                Span::styled("  | ", Style::default().fg(Theme::BORDER)),
+                Span::styled("  | ", Style::default().fg(Theme::border())),
                 Span::styled(
                     line.to_string(),
                     Style::default()
-                        .fg(Theme::TEXT_DIM)
+                        .fg(Theme::text_dim())
                         .add_modifier(Modifier::ITALIC),
                 ),
             ]);
@@ -308,18 +313,21 @@ impl MarkdownRenderer {
 
         if has_keyword {
             Line::from(vec![
-                Span::styled("  | ", Style::default().fg(Theme::BORDER)),
-                Span::styled(line.to_string(), Style::default().fg(Theme::TEXT_BRIGHT)),
+                Span::styled("  | ", Style::default().fg(Theme::border())),
+                Span::styled(line.to_string(), Style::default().fg(Theme::text_bright())),
             ])
         } else if trimmed.starts_with('"') && trimmed.ends_with('"') {
             Line::from(vec![
-                Span::styled("  | ", Style::default().fg(Theme::BORDER)),
-                Span::styled(line.to_string(), Style::default().fg(Theme::SUCCESS)),
+                Span::styled("  | ", Style::default().fg(Theme::border())),
+                Span::styled(line.to_string(), Style::default().fg(Theme::success())),
             ])
         } else {
             Line::from(vec![
-                Span::styled("  | ", Style::default().fg(Theme::BORDER)),
-                Span::styled(line.to_string(), Style::default().fg(Theme::PRIMARY_LIGHT)),
+                Span::styled("  | ", Style::default().fg(Theme::border())),
+                Span::styled(
+                    line.to_string(),
+                    Style::default().fg(Theme::primary_light()),
+                ),
             ])
         }
     }
@@ -340,7 +348,7 @@ impl MarkdownRenderer {
                     if bt > 0 {
                         spans.push(Span::styled(
                             remaining[..bt].to_string(),
-                            Style::default().fg(Theme::TEXT_MAIN),
+                            Style::default().fg(Theme::text_main()),
                         ));
                     }
                     let after_open = &remaining[bt + 1..];
@@ -348,14 +356,14 @@ impl MarkdownRenderer {
                         let code_content = &after_open[..close_idx];
                         spans.push(Span::styled(
                             format!(" `{}` ", code_content),
-                            Style::default().fg(Theme::PRIMARY_LIGHT),
+                            Style::default().fg(Theme::primary_light()),
                         ));
                         remaining = &after_open[close_idx + 1..];
                     } else {
                         // Unclosed backtick
                         spans.push(Span::styled(
                             remaining[bt..].to_string(),
-                            Style::default().fg(Theme::TEXT_MAIN),
+                            Style::default().fg(Theme::text_main()),
                         ));
                         break;
                     }
@@ -365,7 +373,7 @@ impl MarkdownRenderer {
                     if bd > 0 {
                         spans.push(Span::styled(
                             remaining[..bd].to_string(),
-                            Style::default().fg(Theme::TEXT_MAIN),
+                            Style::default().fg(Theme::text_main()),
                         ));
                     }
                     let after_open = &remaining[bd + 2..];
@@ -374,7 +382,7 @@ impl MarkdownRenderer {
                         spans.push(Span::styled(
                             bold_content.to_string(),
                             Style::default()
-                                .fg(Theme::TEXT_BRIGHT)
+                                .fg(Theme::text_bright())
                                 .add_modifier(Modifier::BOLD),
                         ));
                         remaining = &after_open[close_idx + 2..];
@@ -382,7 +390,7 @@ impl MarkdownRenderer {
                         // Unclosed bold
                         spans.push(Span::styled(
                             remaining[bd..].to_string(),
-                            Style::default().fg(Theme::TEXT_MAIN),
+                            Style::default().fg(Theme::text_main()),
                         ));
                         break;
                     }
@@ -391,7 +399,7 @@ impl MarkdownRenderer {
                     if bt > 0 {
                         spans.push(Span::styled(
                             remaining[..bt].to_string(),
-                            Style::default().fg(Theme::TEXT_MAIN),
+                            Style::default().fg(Theme::text_main()),
                         ));
                     }
                     let after_open = &remaining[bt + 1..];
@@ -399,13 +407,13 @@ impl MarkdownRenderer {
                         let code_content = &after_open[..close_idx];
                         spans.push(Span::styled(
                             format!(" `{}` ", code_content),
-                            Style::default().fg(Theme::PRIMARY_LIGHT),
+                            Style::default().fg(Theme::primary_light()),
                         ));
                         remaining = &after_open[close_idx + 1..];
                     } else {
                         spans.push(Span::styled(
                             remaining[bt..].to_string(),
-                            Style::default().fg(Theme::TEXT_MAIN),
+                            Style::default().fg(Theme::text_main()),
                         ));
                         break;
                     }
@@ -414,7 +422,7 @@ impl MarkdownRenderer {
                     if bd > 0 {
                         spans.push(Span::styled(
                             remaining[..bd].to_string(),
-                            Style::default().fg(Theme::TEXT_MAIN),
+                            Style::default().fg(Theme::text_main()),
                         ));
                     }
                     let after_open = &remaining[bd + 2..];
@@ -423,14 +431,14 @@ impl MarkdownRenderer {
                         spans.push(Span::styled(
                             bold_content.to_string(),
                             Style::default()
-                                .fg(Theme::TEXT_BRIGHT)
+                                .fg(Theme::text_bright())
                                 .add_modifier(Modifier::BOLD),
                         ));
                         remaining = &after_open[close_idx + 2..];
                     } else {
                         spans.push(Span::styled(
                             remaining[bd..].to_string(),
-                            Style::default().fg(Theme::TEXT_MAIN),
+                            Style::default().fg(Theme::text_main()),
                         ));
                         break;
                     }
@@ -438,7 +446,7 @@ impl MarkdownRenderer {
                 (None, None) => {
                     spans.push(Span::styled(
                         remaining.to_string(),
-                        Style::default().fg(Theme::TEXT_MAIN),
+                        Style::default().fg(Theme::text_main()),
                     ));
                     break;
                 }

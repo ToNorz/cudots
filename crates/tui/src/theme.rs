@@ -1,107 +1,371 @@
 use colored::Colorize;
 use ratatui::style::{Color, Modifier, Style};
+use std::sync::RwLock;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThemeId {
+    Night,
+    Day,
+    Taffy,
+}
+
+impl ThemeId {
+    pub fn all() -> &'static [ThemeId] {
+        &[ThemeId::Night, ThemeId::Day, ThemeId::Taffy]
+    }
+
+    pub fn slug(self) -> &'static str {
+        match self {
+            ThemeId::Night => "night",
+            ThemeId::Day => "day",
+            ThemeId::Taffy => "taffy",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ThemeId::Night => "Night",
+            ThemeId::Day => "Day",
+            ThemeId::Taffy => "Taffy",
+        }
+    }
+
+    pub fn parse(input: &str) -> Option<Self> {
+        let normalized = input.trim().to_lowercase().replace([' ', '_'], "-");
+        let normalized = normalized.trim_matches('-');
+        match normalized {
+            "night" | "dark" | "white-smoke" | "whitesmoke" | "smoke" | "white" => {
+                Some(ThemeId::Night)
+            }
+            "day" | "light" => Some(ThemeId::Day),
+            "taffy" | "taffy-pink" | "pink" => Some(ThemeId::Taffy),
+            _ => None,
+        }
+    }
+
+    /// Missing or unknown saved values resolve to Night.
+    pub fn from_saved(value: Option<&str>) -> Self {
+        value.and_then(Self::parse).unwrap_or(ThemeId::Night)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Accent {
+    primary: Color,
+    primary_dark: Color,
+    primary_darker: Color,
+    primary_light: Color,
+    primary_muted: Color,
+    hover_bg: Color,
+    border_active: Color,
+    diff_hunk: Color,
+    signature: (u8, u8, u8),
+}
+
+const NIGHT: Accent = Accent {
+    primary: Color::Rgb(225, 225, 225),
+    primary_dark: Color::Rgb(200, 200, 200),
+    primary_darker: Color::Rgb(168, 168, 168),
+    primary_light: Color::Rgb(245, 245, 245),
+    primary_muted: Color::Rgb(200, 200, 200),
+    hover_bg: Color::Rgb(36, 36, 36),
+    border_active: Color::Rgb(225, 225, 225),
+    diff_hunk: Color::Rgb(200, 200, 200),
+    signature: (225, 225, 225),
+};
+
+const DAY: Accent = Accent {
+    primary: Color::Rgb(38, 38, 38),
+    primary_dark: Color::Rgb(68, 68, 68),
+    primary_darker: Color::Rgb(98, 98, 98),
+    primary_light: Color::Rgb(38, 38, 38),
+    primary_muted: Color::Rgb(98, 98, 98),
+    hover_bg: Color::Rgb(222, 222, 222),
+    border_active: Color::Rgb(38, 38, 38),
+    diff_hunk: Color::Rgb(68, 68, 68),
+    signature: (38, 38, 38),
+};
+
+const TAFFY: Accent = Accent {
+    primary: Color::Rgb(245, 105, 163),
+    primary_dark: Color::Rgb(255, 77, 151),
+    primary_darker: Color::Rgb(234, 0, 98),
+    primary_light: Color::Rgb(255, 155, 197),
+    primary_muted: Color::Rgb(215, 95, 145),
+    hover_bg: Color::Rgb(36, 36, 36),
+    border_active: Color::Rgb(255, 77, 151),
+    diff_hunk: Color::Rgb(255, 77, 151),
+    signature: (255, 77, 151),
+};
+
+static ACTIVE: RwLock<ThemeId> = RwLock::new(ThemeId::Night);
 
 pub struct Theme;
 
 impl Theme {
-    // -- deep purple palette (reserved for agent responses & agent accents) --
-    pub const PRIMARY: Color = Color::Rgb(155, 105, 245); // deep purple bright accent
-    pub const PRIMARY_DARK: Color = Color::Rgb(124, 77, 255); // signature deep purple
-    pub const PRIMARY_DARKER: Color = Color::Rgb(98, 0, 234); // deep purple dark
-    pub const PRIMARY_LIGHT: Color = Color::Rgb(190, 155, 255); // light purple highlight
-    pub const PRIMARY_MUTED: Color = Color::Rgb(135, 95, 215); // medium deep purple
+    pub fn current() -> ThemeId {
+        *ACTIVE.read().unwrap_or_else(|err| err.into_inner())
+    }
 
-    // -- backgrounds (default terminal color or black, no tinted backgrounds) -
-    pub const DARK_BG: Color = Color::Reset; // matches default terminal color or black
-    pub const PANEL_BG: Color = Color::Reset; // matches default terminal color
-    pub const SURFACE: Color = Color::Reset; // matches default terminal color
-    pub const HOVER_BG: Color = Color::Rgb(36, 24, 56); // subtle row selection highlight
-    pub const INPUT_BG: Color = Color::Reset; // matches default terminal color
+    pub fn activate(id: ThemeId) {
+        *ACTIVE.write().unwrap_or_else(|err| err.into_inner()) = id;
+    }
 
-    // -- text (clean white & neutral tones for user chat, system, and logs) ---
-    pub const TEXT_MAIN: Color = Color::Rgb(255, 255, 255); // clean white
-    pub const TEXT_MUTED: Color = Color::Rgb(180, 180, 190); // soft white / light gray
-    pub const TEXT_DIM: Color = Color::Rgb(115, 115, 125); // dim neutral gray
-    pub const TEXT_BRIGHT: Color = Color::Rgb(255, 255, 255); // crisp pure white
+    fn accent_for(id: ThemeId) -> Accent {
+        match id {
+            ThemeId::Night => NIGHT,
+            ThemeId::Day => DAY,
+            ThemeId::Taffy => TAFFY,
+        }
+    }
 
-    // -- semantic colors -----------------------------------------------------
-    pub const SUCCESS: Color = Color::Rgb(105, 240, 174); // emerald green
-    pub const ERROR: Color = Color::Rgb(255, 82, 82); // rose red
-    pub const WARNING: Color = Color::Rgb(255, 215, 64); // amber
-    pub const INFO: Color = Color::Rgb(130, 177, 255); // soft blue
+    fn accent() -> Accent {
+        Self::accent_for(Self::current())
+    }
 
-    // -- borders -------------------------------------------------------------
-    pub const BORDER: Color = Color::Rgb(55, 55, 65); // clean neutral border
-    pub const BORDER_COLOR: Color = Color::Rgb(55, 55, 65); // alias for backward compat
-    pub const BORDER_ACTIVE: Color = Color::Rgb(124, 77, 255); // deep purple active focus border
-    pub const BORDER_MUTED: Color = Color::Rgb(42, 42, 50); // subtle border
+    pub fn preview_primary(id: ThemeId) -> Color {
+        Self::accent_for(id).primary
+    }
 
-    // -- diff ----------------------------------------------------------------
-    pub const DIFF_ADD: Color = Color::Rgb(105, 240, 174); // green
-    pub const DIFF_REMOVE: Color = Color::Rgb(255, 82, 82); // red
-    pub const DIFF_HUNK: Color = Color::Rgb(124, 77, 255); // purple hunk header
+    pub fn primary() -> Color {
+        Self::accent().primary
+    }
 
-    // -- backward compatibility aliases --------------------------------------
-    pub const CYAN_PRIMARY: Color = Self::PRIMARY;
-    pub const BLUE_ACCENT: Color = Self::PRIMARY_DARK;
-    pub const EMERALD: Color = Self::SUCCESS;
-    pub const AMBER_PAUSED: Color = Self::WARNING;
-    pub const ROSE_ERROR: Color = Self::ERROR;
+    pub fn primary_dark() -> Color {
+        Self::accent().primary_dark
+    }
+
+    pub fn primary_darker() -> Color {
+        Self::accent().primary_darker
+    }
+
+    pub fn primary_light() -> Color {
+        Self::accent().primary_light
+    }
+
+    pub fn primary_muted() -> Color {
+        Self::accent().primary_muted
+    }
+
+    pub fn hover_bg() -> Color {
+        Self::accent().hover_bg
+    }
+
+    pub fn border_active() -> Color {
+        Self::accent().border_active
+    }
+
+    pub fn diff_hunk() -> Color {
+        Self::accent().diff_hunk
+    }
+
+    pub fn cyan_primary() -> Color {
+        Self::primary()
+    }
+
+    pub fn blue_accent() -> Color {
+        Self::primary_dark()
+    }
+
+    fn signature_rgb() -> (u8, u8, u8) {
+        Self::accent().signature
+    }
+
+    fn night_canvas() -> bool {
+        !matches!(Self::current(), ThemeId::Day)
+    }
+
+    pub fn dark_bg() -> Color {
+        if Self::night_canvas() {
+            Color::Rgb(20, 20, 20)
+        } else {
+            Color::Rgb(238, 238, 238)
+        }
+    }
+
+    pub fn panel_bg() -> Color {
+        if Self::night_canvas() {
+            Color::Rgb(12, 12, 12)
+        } else {
+            Color::Rgb(240, 240, 240)
+        }
+    }
+
+    pub fn surface() -> Color {
+        if Self::night_canvas() {
+            Color::Rgb(17, 17, 17)
+        } else {
+            Color::Rgb(234, 234, 234)
+        }
+    }
+
+    pub fn input_bg() -> Color {
+        if Self::night_canvas() {
+            Color::Rgb(12, 12, 12)
+        } else {
+            Color::Rgb(245, 245, 245)
+        }
+    }
+
+    pub fn text_main() -> Color {
+        if Self::night_canvas() {
+            Color::Rgb(200, 200, 200)
+        } else {
+            Color::Rgb(68, 68, 68)
+        }
+    }
+
+    pub fn text_muted() -> Color {
+        if Self::night_canvas() {
+            Color::Rgb(120, 120, 120)
+        } else {
+            Color::Rgb(98, 98, 98)
+        }
+    }
+
+    pub fn text_dim() -> Color {
+        if Self::night_canvas() {
+            Color::Rgb(108, 108, 108)
+        } else {
+            Color::Rgb(118, 118, 118)
+        }
+    }
+
+    pub fn text_bright() -> Color {
+        if Self::night_canvas() {
+            Color::Rgb(225, 225, 225)
+        } else {
+            Color::Rgb(38, 38, 38)
+        }
+    }
+
+    pub fn success() -> Color {
+        if Self::night_canvas() {
+            Color::Rgb(158, 206, 106)
+        } else {
+            Color::Rgb(55, 142, 35)
+        }
+    }
+
+    pub fn error() -> Color {
+        if Self::night_canvas() {
+            Color::Rgb(247, 118, 142)
+        } else {
+            Color::Rgb(205, 48, 72)
+        }
+    }
+
+    pub fn warning() -> Color {
+        if Self::night_canvas() {
+            Color::Rgb(224, 175, 104)
+        } else {
+            Color::Rgb(162, 118, 18)
+        }
+    }
+
+    pub fn info() -> Color {
+        if Self::night_canvas() {
+            Color::Rgb(122, 162, 247)
+        } else {
+            Color::Rgb(47, 100, 210)
+        }
+    }
+
+    pub fn border() -> Color {
+        if Self::night_canvas() {
+            Color::Rgb(65, 65, 65)
+        } else {
+            Color::Rgb(178, 178, 178)
+        }
+    }
+
+    pub fn border_color() -> Color {
+        Self::border()
+    }
+
+    pub fn border_muted() -> Color {
+        if Self::night_canvas() {
+            Color::Rgb(42, 42, 42)
+        } else {
+            Color::Rgb(208, 208, 208)
+        }
+    }
+
+    pub fn diff_add() -> Color {
+        Self::success()
+    }
+
+    pub fn diff_remove() -> Color {
+        Self::error()
+    }
+
+    pub fn emerald() -> Color {
+        Self::success()
+    }
+
+    pub fn amber_paused() -> Color {
+        Self::warning()
+    }
+
+    pub fn rose_error() -> Color {
+        Self::error()
+    }
 
     // -- ratatui styles ------------------------------------------------------
     pub fn title_style() -> Style {
         Style::default()
-            .fg(Color::Rgb(255, 255, 255))
+            .fg(Self::text_bright())
             .add_modifier(Modifier::BOLD)
     }
 
     pub fn border_style() -> Style {
-        Style::default().fg(Self::BORDER)
+        Style::default().fg(Self::border())
     }
 
     pub fn border_active_style() -> Style {
-        Style::default().fg(Self::BORDER_ACTIVE)
+        Style::default().fg(Self::border_active())
     }
 
     pub fn user_header_style() -> Style {
         Style::default()
-            .fg(Color::Rgb(255, 255, 255))
+            .fg(Self::text_bright())
             .add_modifier(Modifier::BOLD)
     }
 
     pub fn assistant_header_style() -> Style {
         Style::default()
-            .fg(Self::PRIMARY_DARK)
+            .fg(Self::primary_dark())
             .add_modifier(Modifier::BOLD)
     }
 
     pub fn tool_style() -> Style {
         Style::default()
-            .fg(Self::TEXT_DIM)
+            .fg(Self::text_dim())
             .add_modifier(Modifier::ITALIC)
     }
 
     pub fn paused_style() -> Style {
         Style::default()
-            .fg(Self::WARNING)
+            .fg(Self::warning())
             .add_modifier(Modifier::BOLD)
     }
 
     pub fn success_style() -> Style {
-        Style::default().fg(Self::SUCCESS)
+        Style::default().fg(Self::success())
     }
 
     pub fn error_style() -> Style {
         Style::default()
-            .fg(Self::ERROR)
+            .fg(Self::error())
             .add_modifier(Modifier::BOLD)
     }
 
     // -- ANSI / colored helpers (non-ratatui contexts) -----------------------
     pub fn banner() -> String {
+        let (r, g, b) = Self::signature_rgb();
         format!(
             "\n{}\n{}\n",
-            "  CUNETS".truecolor(124, 77, 255).bold(),
+            "  CUNETS".truecolor(r, g, b).bold(),
             "  AI coding harness with codebase graph".truecolor(180, 180, 190)
         )
     }
@@ -115,7 +379,8 @@ impl Theme {
     }
 
     pub fn assistant_header() -> String {
-        format!("{}", " CUNETS ".truecolor(124, 77, 255).bold())
+        let (r, g, b) = Self::signature_rgb();
+        format!("{}", " CUNETS ".truecolor(r, g, b).bold())
     }
 
     pub fn tool_call_badge(name: &str) -> String {
@@ -142,6 +407,7 @@ Available commands:
   /graph          Show codebase graph metrics
   /dashboard      Open full-screen graph explorer
   /index          Re-index workspace
+  /themes         Pick a theme with up/down, or /themes <night|day|taffy>
   /model <m>      Switch active AI model (/model <name> or open dropdown)
   /provider <p>   Switch provider (openai, gemini, openrouter, mistral)
   /agent          View or configure active agent provider and model
@@ -153,6 +419,18 @@ Available commands:
   /clear-queue    Clear all queued prompts
   /clear          Clear conversation viewport
   /exit           Exit Cunets"
+    }
+
+    pub fn theme_list() -> String {
+        let current = Self::current();
+        let mut out = String::from("Themes:\n");
+        for id in ThemeId::all() {
+            let marker = if *id == current { "*" } else { " " };
+            out.push_str(&format!("  {} {:<12} {}\n", marker, id.slug(), id.label()));
+        }
+        out.push_str("Usage: /themes <night|day|taffy>\n");
+        out.push_str("Default: night\n");
+        out
     }
 }
 
@@ -170,6 +448,7 @@ mod tests {
             Theme::tool_call_badge("test_tool"),
             Theme::stats_badge(100, 200, 0.05),
             Theme::slash_command_help().to_string(),
+            Theme::theme_list(),
         ];
 
         for text in &texts {
@@ -185,5 +464,17 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn default_theme_is_night_and_day_is_selectable() {
+        assert_eq!(ThemeId::from_saved(None), ThemeId::Night);
+        assert_eq!(ThemeId::from_saved(Some("")), ThemeId::Night);
+        assert_eq!(ThemeId::from_saved(Some("nope")), ThemeId::Night);
+        assert_eq!(ThemeId::parse("night"), Some(ThemeId::Night));
+        assert_eq!(ThemeId::parse("day"), Some(ThemeId::Day));
+        assert_eq!(ThemeId::parse("taffy"), Some(ThemeId::Taffy));
+        assert!(ThemeId::all().contains(&ThemeId::Night));
+        assert!(ThemeId::all().contains(&ThemeId::Day));
     }
 }

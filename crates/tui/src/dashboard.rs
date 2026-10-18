@@ -120,26 +120,26 @@ fn ui(f: &mut Frame, app: &mut App) {
         ])
         .split(f.area());
 
-    // 1. Header with black and deep purple styling (no emojis)
+    // 1. Header using the active theme (no emojis)
     let title = Paragraph::new(Line::from(vec![
         Span::styled(
             " CUNETS ",
             Style::default()
-                .fg(Theme::PRIMARY_DARK)
+                .fg(Theme::primary_dark())
                 .add_modifier(Modifier::BOLD),
         ),
-        Span::styled(" | ", Style::default().fg(Theme::BORDER)),
+        Span::styled(" | ", Style::default().fg(Theme::border())),
         Span::styled(
             "Codebase Graph Explorer & Relationship Inspector",
-            Style::default().fg(Theme::TEXT_BRIGHT),
+            Style::default().fg(Theme::text_bright()),
         ),
     ]))
     .block(
         Block::default()
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
-            .border_style(Style::default().fg(Theme::BORDER))
-            .style(Style::default().bg(Theme::DARK_BG)),
+            .border_style(Style::default().fg(Theme::border()))
+            .style(Style::default().bg(Theme::dark_bg())),
     );
     f.render_widget(title, chunks[0]);
 
@@ -155,11 +155,11 @@ fn ui(f: &mut Frame, app: &mut App) {
         .iter()
         .map(|node| {
             let kind_color = match node.kind.to_string().as_str() {
-                "Function" => Theme::SUCCESS,
-                "Struct" => Theme::PRIMARY,
-                "File" => Theme::INFO,
-                "Module" => Theme::PRIMARY_DARK,
-                _ => Theme::TEXT_MUTED,
+                "Function" => Theme::success(),
+                "Struct" => Theme::primary(),
+                "File" => Theme::info(),
+                "Module" => Theme::primary_dark(),
+                _ => Theme::text_muted(),
             };
 
             let line = Line::from(vec![
@@ -167,7 +167,7 @@ fn ui(f: &mut Frame, app: &mut App) {
                     format!("[{:<8}] ", node.kind.to_string()),
                     Style::default().fg(kind_color),
                 ),
-                Span::styled(&node.name, Style::default().fg(Theme::TEXT_MAIN)),
+                Span::styled(&node.name, Style::default().fg(Theme::text_main())),
             ]);
             ListItem::new(line)
         })
@@ -179,13 +179,13 @@ fn ui(f: &mut Frame, app: &mut App) {
                 .title(format!(" Indexed Nodes ({}) ", app.nodes.len()))
                 .borders(Borders::ALL)
                 .border_type(BorderType::Rounded)
-                .border_style(Style::default().fg(Theme::BORDER))
-                .style(Style::default().bg(Theme::DARK_BG)),
+                .border_style(Style::default().fg(Theme::border()))
+                .style(Style::default().bg(Theme::dark_bg())),
         )
         .highlight_style(
             Style::default()
-                .bg(Theme::HOVER_BG)
-                .fg(Theme::TEXT_BRIGHT)
+                .bg(Theme::hover_bg())
+                .fg(Theme::text_bright())
                 .add_modifier(Modifier::BOLD),
         )
         .highlight_symbol("> ");
@@ -206,39 +206,39 @@ fn ui(f: &mut Frame, app: &mut App) {
                 Span::styled(
                     "Symbol:   ",
                     Style::default()
-                        .fg(Theme::PRIMARY)
+                        .fg(Theme::primary())
                         .add_modifier(Modifier::BOLD),
                 ),
                 Span::styled(
                     &selected.name,
                     Style::default()
-                        .fg(Theme::TEXT_BRIGHT)
+                        .fg(Theme::text_bright())
                         .add_modifier(Modifier::BOLD),
                 ),
             ]),
             Line::from(vec![
-                Span::styled("Kind:     ", Style::default().fg(Theme::PRIMARY_MUTED)),
+                Span::styled("Kind:     ", Style::default().fg(Theme::primary_muted())),
                 Span::styled(
                     selected.kind.to_string(),
-                    Style::default().fg(Theme::TEXT_MAIN),
+                    Style::default().fg(Theme::text_main()),
                 ),
             ]),
             Line::from(vec![
-                Span::styled("Path:     ", Style::default().fg(Theme::PRIMARY_MUTED)),
+                Span::styled("Path:     ", Style::default().fg(Theme::primary_muted())),
                 Span::styled(
                     format!("{}:{:?}", selected.path, selected.start_line),
-                    Style::default().fg(Theme::TEXT_MAIN),
+                    Style::default().fg(Theme::text_main()),
                 ),
             ]),
             Line::from(vec![
-                Span::styled("Node ID:  ", Style::default().fg(Theme::PRIMARY_MUTED)),
-                Span::styled(&selected.id, Style::default().fg(Theme::TEXT_DIM)),
+                Span::styled("Node ID:  ", Style::default().fg(Theme::primary_muted())),
+                Span::styled(&selected.id, Style::default().fg(Theme::text_dim())),
             ]),
             Line::from(""),
             Line::from(Span::styled(
                 "--- Callers (Incoming Edges) ---",
                 Style::default()
-                    .fg(Theme::PRIMARY)
+                    .fg(Theme::primary())
                     .add_modifier(Modifier::BOLD),
             )),
         ];
@@ -246,15 +246,15 @@ fn ui(f: &mut Frame, app: &mut App) {
         if callers.is_empty() {
             lines.push(Line::from(Span::styled(
                 "  (No direct callers recorded in graph)",
-                Style::default().fg(Theme::TEXT_DIM),
+                Style::default().fg(Theme::text_dim()),
             )));
         } else {
             for c in callers {
                 lines.push(Line::from(vec![
-                    Span::styled("  <- ", Style::default().fg(Theme::PRIMARY_MUTED)),
+                    Span::styled("  <- ", Style::default().fg(Theme::primary_muted())),
                     Span::styled(
                         format!("{} ({}) at {}:{:?}", c.name, c.kind, c.path, c.start_line),
-                        Style::default().fg(Theme::TEXT_MAIN),
+                        Style::default().fg(Theme::text_main()),
                     ),
                 ]));
             }
@@ -264,22 +264,22 @@ fn ui(f: &mut Frame, app: &mut App) {
         lines.push(Line::from(Span::styled(
             "--- Callees (Outgoing Edges) ---",
             Style::default()
-                .fg(Theme::INFO)
+                .fg(Theme::info())
                 .add_modifier(Modifier::BOLD),
         )));
 
         if callees.is_empty() {
             lines.push(Line::from(Span::styled(
                 "  (No direct callees recorded in graph)",
-                Style::default().fg(Theme::TEXT_DIM),
+                Style::default().fg(Theme::text_dim()),
             )));
         } else {
             for c in callees {
                 lines.push(Line::from(vec![
-                    Span::styled("  -> ", Style::default().fg(Theme::INFO)),
+                    Span::styled("  -> ", Style::default().fg(Theme::info())),
                     Span::styled(
                         format!("{} ({}) at {}:{:?}", c.name, c.kind, c.path, c.start_line),
-                        Style::default().fg(Theme::TEXT_MAIN),
+                        Style::default().fg(Theme::text_main()),
                     ),
                 ]));
             }
@@ -289,22 +289,22 @@ fn ui(f: &mut Frame, app: &mut App) {
         lines.push(Line::from(Span::styled(
             "--- Impacted Dependencies (Reverse Graph BFS) ---",
             Style::default()
-                .fg(Theme::WARNING)
+                .fg(Theme::warning())
                 .add_modifier(Modifier::BOLD),
         )));
 
         if impacted.is_empty() {
             lines.push(Line::from(Span::styled(
                 "  No dependent symbols or modules",
-                Style::default().fg(Theme::TEXT_DIM),
+                Style::default().fg(Theme::text_dim()),
             )));
         } else {
             for imp in impacted.iter().take(8) {
                 lines.push(Line::from(vec![
-                    Span::styled("  * ", Style::default().fg(Theme::WARNING)),
+                    Span::styled("  * ", Style::default().fg(Theme::warning())),
                     Span::styled(
                         format!("{} ({})", imp.name, imp.kind),
-                        Style::default().fg(Theme::TEXT_MAIN),
+                        Style::default().fg(Theme::text_main()),
                     ),
                 ]));
             }
@@ -314,7 +314,7 @@ fn ui(f: &mut Frame, app: &mut App) {
     } else {
         vec![Line::from(Span::styled(
             "No node selected",
-            Style::default().fg(Theme::TEXT_DIM),
+            Style::default().fg(Theme::text_dim()),
         ))]
     };
 
@@ -324,8 +324,8 @@ fn ui(f: &mut Frame, app: &mut App) {
                 .title(" Node Relationships & Impact ")
                 .borders(Borders::ALL)
                 .border_type(BorderType::Rounded)
-                .border_style(Style::default().fg(Theme::BORDER))
-                .style(Style::default().bg(Theme::DARK_BG)),
+                .border_style(Style::default().fg(Theme::border()))
+                .style(Style::default().bg(Theme::dark_bg())),
         )
         .wrap(Wrap { trim: true });
 
@@ -335,20 +335,20 @@ fn ui(f: &mut Frame, app: &mut App) {
     let footer = Paragraph::new(Line::from(vec![
         Span::styled(
             " [Up/k] Up | [Down/j] Down ",
-            Style::default().fg(Theme::TEXT_MUTED),
+            Style::default().fg(Theme::text_muted()),
         ),
         Span::raw("  "),
         Span::styled(
             " [q/Esc] Exit Dashboard ",
-            Style::default().fg(Theme::TEXT_MUTED),
+            Style::default().fg(Theme::text_muted()),
         ),
     ]))
     .block(
         Block::default()
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
-            .border_style(Style::default().fg(Theme::BORDER))
-            .style(Style::default().bg(Theme::DARK_BG)),
+            .border_style(Style::default().fg(Theme::border()))
+            .style(Style::default().bg(Theme::dark_bg())),
     );
     f.render_widget(footer, chunks[2]);
 }

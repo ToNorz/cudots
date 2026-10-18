@@ -18,7 +18,7 @@ use providers::{
 };
 use ratatui::{
     backend::CrosstermBackend,
-    layout::{Alignment, Constraint, Direction, Layout, Rect},
+    layout::{Constraint, Direction, Layout, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
     widgets::{
@@ -43,7 +43,7 @@ use storage::Storage;
 use tools::{default_tools, Tool, ToolContext};
 
 use crate::markdown::MarkdownRenderer;
-use crate::theme::Theme;
+use crate::theme::{Theme, ThemeId};
 
 // Clean braille spinner frames (geometric characters, no emojis)
 const SPINNER_FRAMES: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
@@ -229,6 +229,10 @@ const SLASH_COMMANDS: &[SlashCmd] = &[
         description: "Open full-screen graph explorer",
     },
     SlashCmd {
+        name: "/themes",
+        description: "Pick a theme with up/down, or /themes <night|day|taffy>",
+    },
+    SlashCmd {
         name: "/index",
         description: "Re-index workspace files and graph",
     },
@@ -334,6 +338,8 @@ pub struct ReplSession {
     last_tick: Instant,
     show_model_picker: bool,
     model_picker_index: usize,
+    show_theme_picker: bool,
+    theme_picker_index: usize,
     configured_models: Vec<crate::model_picker::ModelOption>,
     pub provider_modal: Option<ProviderConfigModal>,
     pub login_modal: Option<AccountLoginModal>,
@@ -370,6 +376,7 @@ impl ReplSession {
         mut model: String,
         provider: Arc<dyn Provider>,
     ) -> anyhow::Result<Self> {
+        Theme::activate(ThemeId::from_saved(config.theme.as_deref()));
         let guard = Arc::new(WorkspaceGuard::new(".", PermissionLevel::FullAutonomy)?);
         let tools = default_tools();
         let tracker = TokenTracker::for_model(&model);
@@ -383,6 +390,7 @@ impl ReplSession {
             PRIMARY DIRECTIVES:\n\
             - CONVERSATIONAL GREETINGS & PLEASANTRIES: For simple greetings (e.g., 'hey', 'hello', 'hi'), casual chat, or general questions about what you are, respond DIRECTLY and CONCISELY in a single turn without calling any tools.\n\
             - TOOL USAGE: Invoke tools ONLY when the user explicitly or implicitly requests navigating, inspecting, analyzing, building, testing, or modifying code.\n\
+            - CAPABILITY: You can build and modify web applications in the workspace. For website requests, inspect the workspace first, then use `create_file`/`edit_file`/`apply_patch` and verification tools as needed. Never claim that you cannot build a web application merely because the request is broad.\n\
             - CODING WORKFLOW:\n\
               1. When asked to index, analyze, or build the codebase graph, use the `index_workspace` tool directly.\n\
               2. Locate and inspect code using codebase graph tools and `read_file`.\n\
@@ -466,6 +474,8 @@ impl ReplSession {
             last_tick: Instant::now(),
             show_model_picker: false,
             model_picker_index,
+            show_theme_picker: false,
+            theme_picker_index: 0,
             configured_models,
             provider_modal,
             login_modal: None,
@@ -678,7 +688,7 @@ impl ReplSession {
                 }
             }
 
-            // Progress Streaming Response (Writing animation)
+            // Progress Streaming Response (Loading animation)
             if let Some(ref mut stream) = self.streaming_response {
                 let mut target = stream.displayed_chars + stream.chunk_size;
                 if target >= stream.full_content.len() {
@@ -1033,6 +1043,44 @@ impl ReplSession {
                         self.switch_to_model(&chosen);
                     }
                     self.show_model_picker = false;
+                    return Ok(false);
+                }
+                _ => {
+                    return Ok(false);
+                }
+            }
+        }
+
+        if self.show_theme_picker {
+            let themes = ThemeId::all();
+            match key.code {
+                KeyCode::Esc | KeyCode::Char('q') => {
+                    self.show_theme_picker = false;
+                    return Ok(false);
+                }
+                KeyCode::Up | KeyCode::Char('k') => {
+                    self.theme_picker_index = self.theme_picker_index.saturating_sub(1);
+                    return Ok(false);
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    if self.theme_picker_index + 1 < themes.len() {
+                        self.theme_picker_index += 1;
+                    }
+                    return Ok(false);
+                }
+                KeyCode::Enter => {
+                    if let Some(id) = themes.get(self.theme_picker_index).copied() {
+                        let content = self.apply_theme(id);
+                        self.chat_entries.push(ChatEntry {
+                            entry_type: EntryType::System,
+                            content,
+                            timestamp: current_timestamp(),
+                        });
+                        if self.auto_scroll {
+                            self.scroll_to_bottom();
+                        }
+                    }
+                    self.show_theme_picker = false;
                     return Ok(false);
                 }
                 _ => {
@@ -1509,6 +1557,7 @@ impl ReplSession {
     }
 
     fn toggle_model_picker(&mut self) {
+        self.show_theme_picker = false;
         self.show_model_picker = !self.show_model_picker;
         if self.show_model_picker {
             self.configured_models = crate::model_picker::get_configured_models(&self.config);
@@ -1517,6 +1566,28 @@ impl ReplSession {
                 .iter()
                 .position(|m| m.model_id == self.model)
                 .unwrap_or(0);
+        }
+    }
+
+    fn open_theme_picker(&mut self) {
+        self.show_model_picker = false;
+        self.show_theme_picker = true;
+        self.theme_picker_index = ThemeId::all()
+            .iter()
+            .position(|id| *id == Theme::current())
+            .unwrap_or(0);
+    }
+
+    fn apply_theme(&mut self, id: ThemeId) -> String {
+        Theme::activate(id);
+        self.config.theme = Some(id.slug().to_string());
+        match self.config.save_to(&self.config_path) {
+            Ok(()) => format!("Theme switched to {}.", id.label()),
+            Err(err) => format!(
+                "Theme switched to {} for this session. Could not save it: {}",
+                id.label(),
+                err
+            ),
         }
     }
 
@@ -2296,6 +2367,34 @@ impl ReplSession {
             "/dashboard" => {
                 let _ = crate::dashboard::run_dashboard(self.storage.clone(), self.graph.clone());
             }
+            "/themes" | "/theme" => {
+                if parts.len() < 2 {
+                    self.open_theme_picker();
+                } else {
+                    let requested = parts[1..].join(" ");
+                    match ThemeId::parse(&requested) {
+                        Some(id) => {
+                            let content = self.apply_theme(id);
+                            self.chat_entries.push(ChatEntry {
+                                entry_type: EntryType::System,
+                                content,
+                                timestamp: current_timestamp(),
+                            });
+                        }
+                        None => {
+                            self.chat_entries.push(ChatEntry {
+                                entry_type: EntryType::Error,
+                                content: format!(
+                                    "Unknown theme '{}'.\n{}",
+                                    requested,
+                                    Theme::theme_list()
+                                ),
+                                timestamp: current_timestamp(),
+                            });
+                        }
+                    }
+                }
+            }
             other => {
                 self.chat_entries.push(ChatEntry {
                     entry_type: EntryType::Error,
@@ -2319,6 +2418,10 @@ impl ReplSession {
 
     fn render(&mut self, frame: &mut Frame) {
         let area = frame.area();
+        frame.render_widget(
+            Block::default().style(Style::default().bg(Theme::dark_bg())),
+            area,
+        );
 
         // Check if queue has pending items
         let queue_height = if !self.message_queue.is_empty() { 3 } else { 0 };
@@ -2341,7 +2444,7 @@ impl ReplSession {
 
         // Dynamically build layout constraints so only visible components get assigned heights
         let mut constraints = vec![
-            Constraint::Length(3), // Header Bar
+            Constraint::Length(1), // Header Bar
             Constraint::Min(4),    // Messages Viewport
             Constraint::Length(1), // Status Bar
         ];
@@ -2383,6 +2486,10 @@ impl ReplSession {
             self.render_model_picker_modal(frame, area);
         }
 
+        if self.show_theme_picker {
+            self.render_theme_picker_modal(frame, area);
+        }
+
         if let Some(ref modal) = self.provider_modal {
             self.render_provider_modal(frame, area, modal);
         }
@@ -2407,143 +2514,57 @@ impl ReplSession {
     // Claude Code style Header Bar: Model, Status, Token & Context Window usage bar
     fn render_header(&self, frame: &mut Frame, area: Rect) {
         let is_paused = self.is_paused.load(Ordering::SeqCst);
+        let summary = self.tracker.summary();
+        let total_toks = summary.prompt_tokens + summary.completion_tokens;
 
-        let (status_label, status_style) = if is_paused {
-            (
-                " PAUSED ",
-                Style::default()
-                    .fg(Theme::DARK_BG)
-                    .bg(Theme::WARNING)
-                    .add_modifier(Modifier::BOLD),
-            )
+        let (status_label, status_color) = if is_paused {
+            ("paused", Theme::warning())
         } else {
             match &self.agent_status {
-                AgentStatus::Idle => (
-                    " READY ",
-                    Style::default()
-                        .fg(Theme::SUCCESS)
-                        .add_modifier(Modifier::BOLD),
-                ),
-                AgentStatus::Reasoning => {
-                    let frame_str = SPINNER_FRAMES[self.spinner_idx];
-                    (
-                        Box::leak(format!(" {} THINKING ", frame_str).into_boxed_str()) as &str,
-                        Style::default()
-                            .fg(Theme::PRIMARY_DARK)
-                            .add_modifier(Modifier::BOLD),
-                    )
-                }
-                AgentStatus::Writing => {
-                    let frame_str = SPINNER_FRAMES[self.spinner_idx];
-                    (
-                        Box::leak(format!(" {} WRITING ", frame_str).into_boxed_str()) as &str,
-                        Style::default()
-                            .fg(Theme::PRIMARY_LIGHT)
-                            .add_modifier(Modifier::BOLD),
-                    )
-                }
-                AgentStatus::ExecutingTool(tool) => {
-                    let frame_str = SPINNER_FRAMES[self.spinner_idx];
-                    (
-                        Box::leak(
-                            format!(" {} TOOL: {} ", frame_str, tool).into_boxed_str(),
-                        ) as &str,
-                        Style::default()
-                            .fg(Theme::INFO)
-                            .add_modifier(Modifier::BOLD),
-                    )
-                }
-                AgentStatus::Paused => (
-                    " PAUSED ",
-                    Style::default()
-                        .fg(Theme::DARK_BG)
-                        .bg(Theme::WARNING)
-                        .add_modifier(Modifier::BOLD),
-                ),
+                AgentStatus::Idle => ("ready", Theme::text_dim()),
+                AgentStatus::Reasoning => ("thinking", Theme::primary()),
+                AgentStatus::Writing => ("writing", Theme::primary_light()),
+                AgentStatus::ExecutingTool(_) => ("running", Theme::info()),
+                AgentStatus::Paused => ("paused", Theme::warning()),
             }
         };
 
         let queue_badge = if !self.message_queue.is_empty() {
-            format!("  +{} queued ", self.message_queue.len())
+            format!("  {} queued", self.message_queue.len())
         } else {
             String::new()
         };
 
-        let summary = self.tracker.summary();
-        let total_toks = summary.prompt_tokens + summary.completion_tokens;
-
-        // Context window progress bar
-        let max_context_tokens: u64 = 200_000;
-        let context_pct = ((total_toks as f64 / max_context_tokens as f64) * 100.0).min(100.0);
-        let bar_width: usize = 12;
-        let filled_chars = ((context_pct / 100.0) * bar_width as f64).round() as usize;
-        let empty_chars = bar_width.saturating_sub(filled_chars);
-
-        let bar_color = if context_pct > 80.0 {
-            Theme::ERROR
-        } else if context_pct > 60.0 {
-            Theme::WARNING
-        } else {
-            Theme::PRIMARY_DARK
-        };
-
-        let title_line = Line::from(vec![
+        let line = Line::from(vec![
+            Span::styled(" ", Style::default().bg(Theme::panel_bg())),
             Span::styled(
-                " ",
-                Style::default().fg(Theme::PRIMARY_DARK),
+                format!("{}  {}", self.provider_name, self.model),
+                Style::default()
+                    .fg(Theme::text_muted())
+                    .bg(Theme::panel_bg()),
             ),
             Span::styled(
-                format!("{} / {}", self.provider_name, self.model),
+                format!("  {status_label}"),
                 Style::default()
-                    .fg(Theme::TEXT_BRIGHT)
+                    .fg(status_color)
+                    .bg(Theme::panel_bg())
                     .add_modifier(Modifier::BOLD),
             ),
-            Span::styled("  ", Style::default()),
-            Span::styled(status_label, status_style),
-            Span::styled(queue_badge, Style::default().fg(Theme::WARNING).add_modifier(Modifier::BOLD)),
-        ]);
-
-        let stats_line = Line::from(vec![
-            Span::styled(" ctx [", Style::default().fg(Theme::TEXT_DIM)),
-            Span::styled("█".repeat(filled_chars), Style::default().fg(bar_color)),
-            Span::styled("░".repeat(empty_chars), Style::default().fg(Theme::BORDER)),
             Span::styled(
-                format!("] {:.0}%", context_pct),
-                Style::default().fg(Theme::TEXT_DIM),
+                queue_badge,
+                Style::default().fg(Theme::warning()).bg(Theme::panel_bg()),
             ),
-            Span::styled("  ", Style::default()),
             Span::styled(
-                format!("{}k tokens", total_toks / 1000),
-                Style::default().fg(Theme::TEXT_DIM),
-            ),
-            Span::styled("  ", Style::default()),
-            Span::styled(
-                format!("${:.5}", summary.estimated_cost_usd),
-                Style::default().fg(Theme::TEXT_DIM),
-            ),
-            Span::styled("  ", Style::default()),
-            Span::styled(
-                format!("T#{}", summary.total_turns),
-                Style::default().fg(Theme::TEXT_DIM),
+                format!(
+                    "  {}k  ${:.4}",
+                    total_toks / 1000,
+                    summary.estimated_cost_usd
+                ),
+                Style::default().fg(Theme::text_dim()).bg(Theme::panel_bg()),
             ),
         ]);
 
-        let border_color = if is_paused {
-            Theme::WARNING
-        } else {
-            Theme::BORDER
-        };
-
-        let block = Block::default()
-            .borders(Borders::ALL)
-            .border_type(BorderType::Rounded)
-            .border_style(Style::default().fg(border_color))
-            .style(Style::default().bg(Theme::DARK_BG));
-
-        let paragraph = Paragraph::new(vec![title_line, stats_line])
-            .block(block)
-            .alignment(Alignment::Left);
-
+        let paragraph = Paragraph::new(line).style(Style::default().bg(Theme::panel_bg()));
         frame.render_widget(paragraph, area);
     }
 
@@ -2554,78 +2575,57 @@ impl ReplSession {
         for entry in &self.chat_entries {
             match &entry.entry_type {
                 EntryType::User => {
-                    // Separator rule above each user message
-                    lines.push(Line::from(vec![
-                        Span::styled(
-                            "─── you ",
-                            Style::default().fg(Theme::BORDER),
-                        ),
-                        Span::styled(
-                            entry.timestamp.clone(),
-                            Style::default().fg(Theme::TEXT_DIM),
-                        ),
-                        Span::styled(" ", Style::default().fg(Theme::BORDER)),
-                    ]));
-                    for l in entry.content.lines() {
+                    lines.push(Line::raw(""));
+                    for (idx, l) in entry.content.lines().enumerate() {
+                        let marker = if idx == 0 { " ❯ " } else { "   " };
                         lines.push(Line::from(vec![
                             Span::styled(
-                                "  ",
-                                Style::default(),
+                                marker,
+                                Style::default()
+                                    .fg(Theme::primary())
+                                    .bg(Theme::hover_bg())
+                                    .add_modifier(Modifier::BOLD),
                             ),
-                            Span::styled(l.to_string(), Style::default().fg(Theme::TEXT_BRIGHT)),
+                            Span::styled(
+                                l.to_string(),
+                                Style::default()
+                                    .fg(Theme::text_bright())
+                                    .bg(Theme::hover_bg())
+                                    .add_modifier(Modifier::BOLD),
+                            ),
                         ]));
                     }
                     lines.push(Line::raw(""));
                 }
                 EntryType::Assistant => {
-                    lines.push(Line::from(vec![
-                        Span::styled(
-                            "─── cunets",
-                            Style::default().fg(Theme::PRIMARY_MUTED),
-                        ),
-                        Span::styled(
-                            format!(" [{}] ", entry.timestamp),
-                            Style::default().fg(Theme::TEXT_DIM),
-                        ),
-                    ]));
-
-                    // Rich terminal markdown rendering with syntax styling
                     let md_lines = MarkdownRenderer::render(&entry.content);
                     lines.extend(md_lines);
                     lines.push(Line::raw(""));
                 }
                 EntryType::ToolCall { name, args } => {
                     let desc = if args.is_empty() {
-                        format!(" {} ", name)
+                        name.clone()
                     } else {
-                        format!(" {}({}) ", name, args)
+                        format!("{name}({args})")
                     };
                     lines.push(Line::from(vec![
-                        Span::styled(
-                            "  > ",
-                            Style::default().fg(Theme::INFO),
-                        ),
-                        Span::styled(
-                            desc,
-                            Style::default()
-                                .fg(Theme::TEXT_DIM)
-                                .add_modifier(Modifier::ITALIC),
-                        ),
+                        Span::styled("  ◆ ", Style::default().fg(Theme::text_dim())),
+                        Span::styled(desc, Style::default().fg(Theme::text_dim())),
                     ]));
                 }
                 EntryType::System => {
                     for l in entry.content.lines() {
                         lines.push(Line::from(vec![
                             Span::styled("  ", Style::default()),
-                            Span::styled(l.to_string(), Style::default().fg(Theme::TEXT_DIM)),
+                            Span::styled(l.to_string(), Style::default().fg(Theme::text_dim())),
                         ]));
                     }
                     lines.push(Line::raw(""));
                 }
                 EntryType::Queued => {
                     lines.push(Line::from(vec![
-                        Span::styled("  ~ queued  ", Style::default().fg(Theme::WARNING)),
-                        Span::styled(entry.content.clone(), Style::default().fg(Theme::WARNING)),
+                        Span::styled("  ~ queued  ", Style::default().fg(Theme::warning())),
+                        Span::styled(entry.content.clone(), Style::default().fg(Theme::warning())),
                     ]));
                 }
                 EntryType::Error => {
@@ -2633,10 +2633,10 @@ impl ReplSession {
                         Span::styled(
                             "  ! error  ",
                             Style::default()
-                                .fg(Theme::ERROR)
+                                .fg(Theme::error())
                                 .add_modifier(Modifier::BOLD),
                         ),
-                        Span::styled(entry.content.clone(), Style::default().fg(Theme::ERROR)),
+                        Span::styled(entry.content.clone(), Style::default().fg(Theme::error())),
                     ]));
                     lines.push(Line::raw(""));
                 }
@@ -2646,17 +2646,6 @@ impl ReplSession {
         // 2. Active Animations in Conversation Viewport
         if let Some(ref stream) = self.streaming_response {
             // WRITING ANIMATION: Progressively streamed markdown with writing cursor
-            lines.push(Line::from(vec![
-                Span::styled(
-                    "─── cunets",
-                    Style::default().fg(Theme::PRIMARY_MUTED),
-                ),
-                Span::styled(
-                    format!(" [{}] ", stream.timestamp),
-                    Style::default().fg(Theme::TEXT_DIM),
-                ),
-            ]));
-
             let current_slice = &stream.full_content[..stream.displayed_chars];
             let mut md_lines = MarkdownRenderer::render(current_slice);
 
@@ -2665,14 +2654,14 @@ impl ReplSession {
                 last.spans.push(Span::styled(
                     " |",
                     Style::default()
-                        .fg(Theme::PRIMARY_DARK)
+                        .fg(Theme::primary_dark())
                         .add_modifier(Modifier::BOLD),
                 ));
             } else {
                 md_lines.push(Line::from(Span::styled(
                     "  |",
                     Style::default()
-                        .fg(Theme::PRIMARY_DARK)
+                        .fg(Theme::primary_dark())
                         .add_modifier(Modifier::BOLD),
                 )));
             }
@@ -2683,36 +2672,25 @@ impl ReplSession {
             let spinner_ch = SPINNER_FRAMES[self.spinner_idx];
             let dots_count = (self.spinner_idx % 4) + 1;
             let dots = ".".repeat(dots_count);
-            lines.push(Line::from(vec![
-                Span::styled(
-                    "─── cunets",
-                    Style::default().fg(Theme::PRIMARY_MUTED),
-                ),
-                Span::styled(
-                    format!(" {} thinking{}", spinner_ch, dots),
-                    Style::default()
-                        .fg(Theme::PRIMARY_DARK)
-                        .add_modifier(Modifier::BOLD),
-                ),
-            ]));
+            lines.push(Line::from(vec![Span::styled(
+                format!("  Thinking{dots} {spinner_ch}"),
+                Style::default().fg(Theme::primary_muted()),
+            )]));
             lines.push(Line::raw(""));
         } else if let AgentStatus::ExecutingTool(ref tool_name) = self.agent_status {
-            // TOOL EXECUTION ANIMATION: Animated tool execution indicator
             let spinner_ch = SPINNER_FRAMES[self.spinner_idx];
             lines.push(Line::from(vec![
-                Span::styled("  > ", Style::default().fg(Theme::INFO)),
+                Span::styled("  ◆ ", Style::default().fg(Theme::primary())),
                 Span::styled(
-                    format!("{} {}  ", tool_name, spinner_ch),
-                    Style::default()
-                        .fg(Theme::INFO)
-                        .add_modifier(Modifier::ITALIC),
+                    format!("{tool_name} {spinner_ch}"),
+                    Style::default().fg(Theme::text_muted()),
                 ),
             ]));
             lines.push(Line::raw(""));
         }
 
-        let inner_height = area.height.saturating_sub(2) as usize;
-        let inner_width = area.width.saturating_sub(4) as usize;
+        let inner_height = area.height as usize;
+        let inner_width = area.width.saturating_sub(2) as usize;
 
         // Pre-wrap all lines to exact viewport width so total line count matches screen rows
         let mut wrapped_lines: Vec<Line<'static>> = Vec::new();
@@ -2734,11 +2712,7 @@ impl ReplSession {
             self.scroll_offset
         };
 
-        let block = Block::default()
-            .borders(Borders::ALL)
-            .border_type(BorderType::Rounded)
-            .border_style(Style::default().fg(Theme::BORDER_MUTED))
-            .style(Style::default().bg(Theme::DARK_BG));
+        let block = Block::default().style(Style::default().bg(Theme::dark_bg()));
 
         let paragraph = Paragraph::new(wrapped_lines)
             .block(block)
@@ -2755,7 +2729,7 @@ impl ReplSession {
                 .end_symbol(None)
                 .thumb_symbol("┃")
                 .track_symbol(Some("│"))
-                .style(Style::default().fg(Theme::BORDER_MUTED));
+                .style(Style::default().fg(Theme::border_muted()));
 
             frame.render_stateful_widget(scrollbar, area, &mut scrollbar_state);
         }
@@ -2765,14 +2739,14 @@ impl ReplSession {
         let is_paused = self.is_paused.load(Ordering::SeqCst);
 
         let (mode_label, mode_color) = if is_paused {
-            (" PAUSED ", Theme::WARNING)
+            (" PAUSED ", Theme::warning())
         } else {
             match &self.agent_status {
-                AgentStatus::Idle => (" ready ", Theme::TEXT_DIM),
-                AgentStatus::Reasoning => (" thinking ", Theme::PRIMARY_DARK),
-                AgentStatus::Writing => (" writing ", Theme::PRIMARY_LIGHT),
-                AgentStatus::ExecutingTool(_) => (" running ", Theme::INFO),
-                AgentStatus::Paused => (" paused ", Theme::WARNING),
+                AgentStatus::Idle => (" ready ", Theme::text_dim()),
+                AgentStatus::Reasoning => (" thinking ", Theme::primary_dark()),
+                AgentStatus::Writing => (" writing ", Theme::primary_light()),
+                AgentStatus::ExecutingTool(_) => (" running ", Theme::info()),
+                AgentStatus::Paused => (" paused ", Theme::warning()),
             }
         };
 
@@ -2783,28 +2757,25 @@ impl ReplSession {
         };
 
         let line = Line::from(vec![
-            Span::styled(
-                " ",
-                Style::default().fg(Theme::BORDER),
-            ),
+            Span::styled(" ", Style::default().bg(Theme::panel_bg())),
             Span::styled(
                 mode_label,
                 Style::default()
                     .fg(mode_color)
+                    .bg(Theme::panel_bg())
                     .add_modifier(Modifier::BOLD),
             ),
             Span::styled(
                 queue_info,
-                Style::default().fg(Theme::WARNING),
+                Style::default().fg(Theme::warning()).bg(Theme::panel_bg()),
             ),
             Span::styled(
-                "  /help for commands  ",
-                Style::default().fg(Theme::BORDER),
+                "  enter send   /themes   ctrl-p pause",
+                Style::default().fg(Theme::text_dim()).bg(Theme::panel_bg()),
             ),
         ]);
 
-        let paragraph = Paragraph::new(line)
-            .style(Style::default().bg(Theme::DARK_BG));
+        let paragraph = Paragraph::new(line).style(Style::default().bg(Theme::panel_bg()));
         frame.render_widget(paragraph, area);
     }
 
@@ -2812,7 +2783,7 @@ impl ReplSession {
         let mut queue_spans = vec![Span::styled(
             " Pending Queue: ",
             Style::default()
-                .fg(Theme::WARNING)
+                .fg(Theme::warning())
                 .add_modifier(Modifier::BOLD),
         )];
 
@@ -2824,19 +2795,19 @@ impl ReplSession {
             };
             queue_spans.push(Span::styled(
                 format!("[{}] \"{}\" ", i + 1, preview),
-                Style::default().fg(Theme::TEXT_MAIN),
+                Style::default().fg(Theme::text_main()),
             ));
         }
 
         let block = Block::default()
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
-            .border_style(Style::default().fg(Theme::WARNING))
-            .style(Style::default().bg(Theme::DARK_BG))
+            .border_style(Style::default().fg(Theme::warning()))
+            .style(Style::default().bg(Theme::dark_bg()))
             .title(Span::styled(
                 " Message Queue ",
                 Style::default()
-                    .fg(Theme::WARNING)
+                    .fg(Theme::warning())
                     .add_modifier(Modifier::BOLD),
             ));
 
@@ -2854,12 +2825,12 @@ impl ReplSession {
                     Span::styled(
                         format!("  {:<14} ", cmd.name),
                         Style::default()
-                            .fg(Theme::PRIMARY_DARK)
+                            .fg(Theme::primary_dark())
                             .add_modifier(Modifier::BOLD),
                     ),
                     Span::styled(
                         format!("- {}", cmd.description),
-                        Style::default().fg(Theme::TEXT_MUTED),
+                        Style::default().fg(Theme::text_muted()),
                     ),
                 ])
             })
@@ -2868,12 +2839,12 @@ impl ReplSession {
         let block = Block::default()
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
-            .border_style(Style::default().fg(Theme::BORDER))
-            .style(Style::default().bg(Theme::DARK_BG))
+            .border_style(Style::default().fg(Theme::border()))
+            .style(Style::default().bg(Theme::dark_bg()))
             .title(Span::styled(
                 " Commands [Tab to Complete] ",
                 Style::default()
-                    .fg(Theme::TEXT_BRIGHT)
+                    .fg(Theme::text_bright())
                     .add_modifier(Modifier::BOLD),
             ));
 
@@ -2899,24 +2870,24 @@ impl ReplSession {
                 let block = Block::default()
                     .borders(Borders::ALL)
                     .border_type(BorderType::Rounded)
-                    .border_style(Style::default().fg(Theme::PRIMARY_DARK))
-                    .style(Style::default().bg(Theme::DARK_BG))
+                    .border_style(Style::default().fg(Theme::primary_dark()))
+                    .style(Style::default().bg(Theme::dark_bg()))
                     .title(Span::styled(
                         " Configure Provider API Key ",
                         Style::default()
-                            .fg(Theme::PRIMARY_DARK)
+                            .fg(Theme::primary_dark())
                             .add_modifier(Modifier::BOLD),
                     ))
                     .title_bottom(Span::styled(
                         " [Up/Down/j/k] Navigate | [Enter] Open Key Page | [Esc/q] Close ",
-                        Style::default().fg(Theme::TEXT_DIM),
+                        Style::default().fg(Theme::text_dim()),
                     ));
 
                 let mut lines = Vec::new();
                 lines.push(Line::raw(""));
                 lines.push(Line::from(vec![Span::styled(
                     "  Select a provider to configure an API key:",
-                    Style::default().fg(Theme::TEXT_MUTED),
+                    Style::default().fg(Theme::text_muted()),
                 )]));
                 lines.push(Line::raw(""));
 
@@ -2929,18 +2900,18 @@ impl ReplSession {
                         _ => false,
                     };
                     let status_badge = if is_configured {
-                        Span::styled(" [configured]", Style::default().fg(Theme::SUCCESS))
+                        Span::styled(" [configured]", Style::default().fg(Theme::success()))
                     } else {
-                        Span::styled(" [not configured]", Style::default().fg(Theme::TEXT_DIM))
+                        Span::styled(" [not configured]", Style::default().fg(Theme::text_dim()))
                     };
 
                     let row_style = if is_focused {
                         Style::default()
-                            .fg(Theme::TEXT_BRIGHT)
-                            .bg(Theme::HOVER_BG)
+                            .fg(Theme::text_bright())
+                            .bg(Theme::hover_bg())
                             .add_modifier(Modifier::BOLD)
                     } else {
-                        Style::default().fg(Theme::TEXT_MAIN)
+                        Style::default().fg(Theme::text_main())
                     };
 
                     lines.push(Line::from(vec![
@@ -2948,11 +2919,11 @@ impl ReplSession {
                             cursor,
                             if is_focused {
                                 Style::default()
-                                    .fg(Theme::PRIMARY_DARK)
-                                    .bg(Theme::HOVER_BG)
+                                    .fg(Theme::primary_dark())
+                                    .bg(Theme::hover_bg())
                                     .add_modifier(Modifier::BOLD)
                             } else {
-                                Style::default().fg(Theme::TEXT_DIM)
+                                Style::default().fg(Theme::text_dim())
                             },
                         ),
                         Span::styled(format!("{:<26}", prov.name), row_style),
@@ -2960,15 +2931,17 @@ impl ReplSession {
                         Span::styled(
                             format!("  (default: {})", prov.default_model),
                             if is_focused {
-                                Style::default().fg(Theme::TEXT_BRIGHT).bg(Theme::HOVER_BG)
+                                Style::default()
+                                    .fg(Theme::text_bright())
+                                    .bg(Theme::hover_bg())
                             } else {
-                                Style::default().fg(Theme::TEXT_MUTED)
+                                Style::default().fg(Theme::text_muted())
                             },
                         ),
                     ]));
                     lines.push(Line::from(vec![Span::styled(
                         format!("      {}", prov.description),
-                        Style::default().fg(Theme::TEXT_DIM),
+                        Style::default().fg(Theme::text_dim()),
                     )]));
                 }
 
@@ -2984,17 +2957,17 @@ impl ReplSession {
                 let block = Block::default()
                     .borders(Borders::ALL)
                     .border_type(BorderType::Rounded)
-                    .border_style(Style::default().fg(Theme::PRIMARY_DARK))
-                    .style(Style::default().bg(Theme::DARK_BG))
+                    .border_style(Style::default().fg(Theme::primary_dark()))
+                    .style(Style::default().bg(Theme::dark_bg()))
                     .title(Span::styled(
                         format!(" Get API Key: {} ", provider_name),
                         Style::default()
-                            .fg(Theme::PRIMARY_DARK)
+                            .fg(Theme::primary_dark())
                             .add_modifier(Modifier::BOLD),
                     ))
                     .title_bottom(Span::styled(
                         " [Enter] Save & Activate | [Esc] Back ",
-                        Style::default().fg(Theme::TEXT_DIM),
+                        Style::default().fg(Theme::text_dim()),
                     ));
 
                 let mut lines = Vec::new();
@@ -3002,27 +2975,27 @@ impl ReplSession {
                 lines.push(Line::raw(""));
                 lines.push(Line::from(vec![Span::styled(
                     format!("  Open this provider key page for {}:", provider_name),
-                    Style::default().fg(Theme::TEXT_BRIGHT),
+                    Style::default().fg(Theme::text_bright()),
                 )]));
                 lines.push(Line::from(vec![Span::styled(
                     format!("  {}", auth_url),
-                    Style::default().fg(Theme::PRIMARY_DARK),
+                    Style::default().fg(Theme::primary_dark()),
                 )]));
                 lines.push(Line::raw(""));
                 lines.push(Line::from(vec![Span::styled(
                     "  Create an API key in the browser, then copy & paste",
-                    Style::default().fg(Theme::TEXT_MUTED),
+                    Style::default().fg(Theme::text_muted()),
                 )]));
                 lines.push(Line::from(vec![Span::styled(
                     "  the API key below:",
-                    Style::default().fg(Theme::TEXT_MUTED),
+                    Style::default().fg(Theme::text_muted()),
                 )]));
                 lines.push(Line::raw(""));
                 lines.push(Line::from(vec![
                     Span::styled(
                         "  API Key: ",
                         Style::default()
-                            .fg(Theme::PRIMARY_DARK)
+                            .fg(Theme::primary_dark())
                             .add_modifier(Modifier::BOLD),
                     ),
                     Span::styled(
@@ -3032,17 +3005,17 @@ impl ReplSession {
                             masked_token.as_str()
                         },
                         if token_input.is_empty() {
-                            Style::default().fg(Theme::TEXT_DIM)
+                            Style::default().fg(Theme::text_dim())
                         } else {
                             Style::default()
-                                .fg(Theme::TEXT_BRIGHT)
+                                .fg(Theme::text_bright())
                                 .add_modifier(Modifier::BOLD)
                         },
                     ),
                     Span::styled(
                         "_",
                         Style::default()
-                            .fg(Theme::PRIMARY_DARK)
+                            .fg(Theme::primary_dark())
                             .add_modifier(Modifier::RAPID_BLINK),
                     ),
                 ]));
@@ -3071,24 +3044,24 @@ impl ReplSession {
                 let block = Block::default()
                     .borders(Borders::ALL)
                     .border_type(BorderType::Rounded)
-                    .border_style(Style::default().fg(Theme::PRIMARY_DARK))
-                    .style(Style::default().bg(Theme::DARK_BG))
+                    .border_style(Style::default().fg(Theme::primary_dark()))
+                    .style(Style::default().bg(Theme::dark_bg()))
                     .title(Span::styled(
                         " Add / Configure Provider Key ",
                         Style::default()
-                            .fg(Theme::PRIMARY_DARK)
+                            .fg(Theme::primary_dark())
                             .add_modifier(Modifier::BOLD),
                     ))
                     .title_bottom(Span::styled(
                         " [Up/Down/j/k] Select | [Enter] Enter Key | [Esc/q] Close ",
-                        Style::default().fg(Theme::TEXT_DIM),
+                        Style::default().fg(Theme::text_dim()),
                     ));
 
                 let mut lines = Vec::new();
                 lines.push(Line::raw(""));
                 lines.push(Line::from(vec![Span::styled(
                     "  Select a provider to configure and activate immediately:",
-                    Style::default().fg(Theme::TEXT_MUTED),
+                    Style::default().fg(Theme::text_muted()),
                 )]));
                 lines.push(Line::raw(""));
 
@@ -3103,18 +3076,18 @@ impl ReplSession {
                         _ => false,
                     };
                     let status_badge = if is_configured {
-                        Span::styled(" [configured]", Style::default().fg(Theme::SUCCESS))
+                        Span::styled(" [configured]", Style::default().fg(Theme::success()))
                     } else {
-                        Span::styled(" [not configured]", Style::default().fg(Theme::TEXT_DIM))
+                        Span::styled(" [not configured]", Style::default().fg(Theme::text_dim()))
                     };
 
                     let row_style = if is_focused {
                         Style::default()
-                            .fg(Theme::TEXT_BRIGHT)
-                            .bg(Theme::HOVER_BG)
+                            .fg(Theme::text_bright())
+                            .bg(Theme::hover_bg())
                             .add_modifier(Modifier::BOLD)
                     } else {
-                        Style::default().fg(Theme::TEXT_MAIN)
+                        Style::default().fg(Theme::text_main())
                     };
 
                     lines.push(Line::from(vec![
@@ -3122,11 +3095,11 @@ impl ReplSession {
                             cursor,
                             if is_focused {
                                 Style::default()
-                                    .fg(Theme::PRIMARY_DARK)
-                                    .bg(Theme::HOVER_BG)
+                                    .fg(Theme::primary_dark())
+                                    .bg(Theme::hover_bg())
                                     .add_modifier(Modifier::BOLD)
                             } else {
-                                Style::default().fg(Theme::TEXT_DIM)
+                                Style::default().fg(Theme::text_dim())
                             },
                         ),
                         Span::styled(format!("{:<22}", prov.name), row_style),
@@ -3134,9 +3107,11 @@ impl ReplSession {
                         Span::styled(
                             format!("  (default: {})", prov.default_model),
                             if is_focused {
-                                Style::default().fg(Theme::TEXT_BRIGHT).bg(Theme::HOVER_BG)
+                                Style::default()
+                                    .fg(Theme::text_bright())
+                                    .bg(Theme::hover_bg())
                             } else {
-                                Style::default().fg(Theme::TEXT_MUTED)
+                                Style::default().fg(Theme::text_muted())
                             },
                         ),
                     ]));
@@ -3153,17 +3128,17 @@ impl ReplSession {
                 let block = Block::default()
                     .borders(Borders::ALL)
                     .border_type(BorderType::Rounded)
-                    .border_style(Style::default().fg(Theme::PRIMARY_DARK))
-                    .style(Style::default().bg(Theme::DARK_BG))
+                    .border_style(Style::default().fg(Theme::primary_dark()))
+                    .style(Style::default().bg(Theme::dark_bg()))
                     .title(Span::styled(
                         format!(" Configure API Key: {} ", provider_name),
                         Style::default()
-                            .fg(Theme::PRIMARY_DARK)
+                            .fg(Theme::primary_dark())
                             .add_modifier(Modifier::BOLD),
                     ))
                     .title_bottom(Span::styled(
                         " [Enter] Save & Apply Immediately | [Esc] Back ",
-                        Style::default().fg(Theme::TEXT_DIM),
+                        Style::default().fg(Theme::text_dim()),
                     ));
 
                 let env_name = match provider_id.as_str() {
@@ -3179,18 +3154,18 @@ impl ReplSession {
                 lines.push(Line::raw(""));
                 lines.push(Line::from(vec![Span::styled(
                     format!("  Provider:              {}", provider_name),
-                    Style::default().fg(Theme::TEXT_MAIN),
+                    Style::default().fg(Theme::text_main()),
                 )]));
                 lines.push(Line::from(vec![Span::styled(
                     format!("  Environment variable:  {}", env_name),
-                    Style::default().fg(Theme::TEXT_MUTED),
+                    Style::default().fg(Theme::text_muted()),
                 )]));
                 lines.push(Line::raw(""));
                 lines.push(Line::from(vec![
                     Span::styled(
                         "  API Key: ",
                         Style::default()
-                            .fg(Theme::PRIMARY_DARK)
+                            .fg(Theme::primary_dark())
                             .add_modifier(Modifier::BOLD),
                     ),
                     Span::styled(
@@ -3200,24 +3175,24 @@ impl ReplSession {
                             masked_key.as_str()
                         },
                         if input_key.is_empty() {
-                            Style::default().fg(Theme::TEXT_DIM)
+                            Style::default().fg(Theme::text_dim())
                         } else {
                             Style::default()
-                                .fg(Theme::TEXT_BRIGHT)
+                                .fg(Theme::text_bright())
                                 .add_modifier(Modifier::BOLD)
                         },
                     ),
                     Span::styled(
                         "_",
                         Style::default()
-                            .fg(Theme::PRIMARY_DARK)
+                            .fg(Theme::primary_dark())
                             .add_modifier(Modifier::RAPID_BLINK),
                     ),
                 ]));
                 lines.push(Line::raw(""));
                 lines.push(Line::from(vec![Span::styled(
                     "  Press Enter to save to config and immediately activate in session.",
-                    Style::default().fg(Theme::TEXT_MUTED),
+                    Style::default().fg(Theme::text_muted()),
                 )]));
 
                 let p = Paragraph::new(lines).block(block);
@@ -3244,27 +3219,27 @@ impl ReplSession {
         let block = Block::default()
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
-            .border_style(Style::default().fg(Theme::PRIMARY_DARK))
-            .style(Style::default().bg(Theme::DARK_BG))
+            .border_style(Style::default().fg(Theme::primary_dark()))
+            .style(Style::default().bg(Theme::dark_bg()))
             .title(Span::styled(
                 " Select Model from Configured Providers ",
                 Style::default()
-                    .fg(Theme::PRIMARY_DARK)
+                    .fg(Theme::primary_dark())
                     .add_modifier(Modifier::BOLD),
             ))
             .title_bottom(Span::styled(
                 " [Up/Down/j/k] Navigate | [Enter] Switch Model | [l] Account Login | [a] Set API Key | [Esc] Close ",
-                Style::default().fg(Theme::TEXT_DIM),
+                Style::default().fg(Theme::text_dim()),
             ));
 
         if self.configured_models.is_empty() {
             let empty_text = vec![
                 Line::raw(""),
                 Line::from(vec![
-                    Span::styled("  No configured providers available.", Style::default().fg(Theme::WARNING)),
+                    Span::styled("  No configured providers available.", Style::default().fg(Theme::warning())),
                 ]),
                 Line::from(vec![
-                    Span::styled("  Configure API keys in config or environment variables (e.g., GEMINI_API_KEY).", Style::default().fg(Theme::TEXT_MUTED)),
+                    Span::styled("  Configure API keys in config or environment variables (e.g., GEMINI_API_KEY).", Style::default().fg(Theme::text_muted())),
                 ]),
             ];
             let p = Paragraph::new(empty_text).block(block);
@@ -3289,7 +3264,7 @@ impl ReplSession {
                 lines.push(Line::from(vec![Span::styled(
                     format!("  -- {} -------------------------", provider_name),
                     Style::default()
-                        .fg(Theme::PRIMARY_DARK)
+                        .fg(Theme::primary_dark())
                         .add_modifier(Modifier::BOLD),
                 )]));
             }
@@ -3302,11 +3277,11 @@ impl ReplSession {
 
             let row_style = if is_focused {
                 Style::default()
-                    .fg(Theme::TEXT_BRIGHT)
-                    .bg(Theme::HOVER_BG)
+                    .fg(Theme::text_bright())
+                    .bg(Theme::hover_bg())
                     .add_modifier(Modifier::BOLD)
             } else {
-                Style::default().fg(Theme::TEXT_MAIN)
+                Style::default().fg(Theme::text_main())
             };
 
             lines.push(Line::from(vec![
@@ -3314,11 +3289,11 @@ impl ReplSession {
                     cursor_str,
                     if is_focused {
                         Style::default()
-                            .fg(Theme::PRIMARY_DARK)
-                            .bg(Theme::HOVER_BG)
+                            .fg(Theme::primary_dark())
+                            .bg(Theme::hover_bg())
                             .add_modifier(Modifier::BOLD)
                     } else {
-                        Style::default().fg(Theme::TEXT_DIM)
+                        Style::default().fg(Theme::text_dim())
                     },
                 ),
                 Span::styled(format!("{:<28}", opt.model_id), row_style),
@@ -3326,21 +3301,21 @@ impl ReplSession {
                     format!(" {}", opt.description),
                     if is_focused {
                         Style::default()
-                            .fg(Theme::PRIMARY_LIGHT)
-                            .bg(Theme::HOVER_BG)
+                            .fg(Theme::primary_light())
+                            .bg(Theme::hover_bg())
                     } else {
-                        Style::default().fg(Theme::TEXT_MUTED)
+                        Style::default().fg(Theme::text_muted())
                     },
                 ),
                 Span::styled(
                     active_badge,
                     if is_focused {
                         Style::default()
-                            .fg(Theme::SUCCESS)
-                            .bg(Theme::HOVER_BG)
+                            .fg(Theme::success())
+                            .bg(Theme::hover_bg())
                             .add_modifier(Modifier::BOLD)
                     } else {
-                        Style::default().fg(Theme::SUCCESS)
+                        Style::default().fg(Theme::success())
                     },
                 ),
             ]));
@@ -3350,22 +3325,98 @@ impl ReplSession {
         frame.render_widget(p, modal_area);
     }
 
+    fn render_theme_picker_modal(&self, frame: &mut Frame, area: Rect) {
+        let themes = ThemeId::all();
+        let width = 56.min(area.width.saturating_sub(4)).max(24);
+        let height = (themes.len() as u16 + 5)
+            .min(area.height.saturating_sub(2))
+            .max(6);
+        let x = (area.width.saturating_sub(width)) / 2;
+        let y = (area.height.saturating_sub(height)) / 2;
+        let modal_area = Rect::new(x, y, width, height);
+
+        frame.render_widget(Clear, modal_area);
+
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
+            .border_style(Style::default().fg(Theme::primary_dark()))
+            .style(Style::default().bg(Theme::dark_bg()))
+            .title(Span::styled(
+                " Select Theme ",
+                Style::default()
+                    .fg(Theme::text_bright())
+                    .add_modifier(Modifier::BOLD),
+            ))
+            .title_bottom(Span::styled(
+                " [Up/Down/j/k] Navigate | [Enter] Apply | [Esc] Close ",
+                Style::default().fg(Theme::text_dim()),
+            ));
+
+        let mut lines = vec![Line::raw("")];
+        for (idx, id) in themes.iter().copied().enumerate() {
+            let is_focused = idx == self.theme_picker_index;
+            let is_active = id == Theme::current();
+            let cursor = if is_focused { " > " } else { "   " };
+            let badge = if is_active { " [active]" } else { "" };
+            let row_bg = if is_focused {
+                Theme::hover_bg()
+            } else {
+                Theme::dark_bg()
+            };
+            lines.push(Line::from(vec![
+                Span::styled(
+                    cursor,
+                    Style::default()
+                        .fg(Theme::preview_primary(id))
+                        .bg(row_bg)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    format!("{:<14}", id.label()),
+                    Style::default()
+                        .fg(if is_focused {
+                            Theme::text_bright()
+                        } else {
+                            Theme::text_main()
+                        })
+                        .bg(row_bg)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    id.slug(),
+                    Style::default().fg(Theme::preview_primary(id)).bg(row_bg),
+                ),
+                Span::styled(
+                    badge,
+                    Style::default()
+                        .fg(Theme::success())
+                        .bg(row_bg)
+                        .add_modifier(Modifier::BOLD),
+                ),
+            ]));
+        }
+
+        let paragraph = Paragraph::new(lines).block(block);
+        frame.render_widget(paragraph, modal_area);
+    }
+
     fn render_input(&self, frame: &mut Frame, area: Rect) {
         let is_paused = self.is_paused.load(Ordering::SeqCst);
 
         let border_color = if is_paused {
-            Theme::WARNING
+            Theme::warning()
         } else if self.agent_status != AgentStatus::Idle {
-            Theme::BORDER_MUTED
+            Theme::border_muted()
         } else {
-            Theme::BORDER_ACTIVE
+            Theme::border_active()
         };
 
         let block = Block::default()
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
             .border_style(Style::default().fg(border_color))
-            .style(Style::default().bg(Theme::DARK_BG));
+            .style(Style::default().bg(Theme::input_bg()));
 
         // Build display lines for input
         let mut display_lines: Vec<Line> = Vec::new();
@@ -3378,19 +3429,19 @@ impl ReplSession {
         for (idx, line_str) in raw_lines.iter().enumerate() {
             let prefix = if idx == 0 {
                 Span::styled(
-                    " > ",
+                    " ❯ ",
                     Style::default()
-                        .fg(Theme::TEXT_BRIGHT)
+                        .fg(Theme::primary())
                         .add_modifier(Modifier::BOLD),
                 )
             } else {
-                Span::styled(" | ", Style::default().fg(Theme::TEXT_DIM))
+                Span::styled("   ", Style::default().fg(Theme::text_dim()))
             };
             display_lines.push(Line::from(vec![
                 prefix,
                 Span::styled(
                     mask_inline_key_command(line_str),
-                    Style::default().fg(Theme::TEXT_BRIGHT),
+                    Style::default().fg(Theme::text_bright()),
                 ),
             ]));
         }
@@ -3551,6 +3602,8 @@ mod tests {
             last_tick: Instant::now(),
             show_model_picker: false,
             model_picker_index: 0,
+            show_theme_picker: false,
+            theme_picker_index: 0,
             configured_models: Vec::new(),
             provider_modal: None,
             login_modal: None,
@@ -3639,6 +3692,8 @@ mod tests {
             last_tick: Instant::now(),
             show_model_picker: false,
             model_picker_index: 0,
+            show_theme_picker: false,
+            theme_picker_index: 0,
             configured_models: Vec::new(),
             provider_modal: None,
             login_modal: None,
@@ -3818,6 +3873,8 @@ mod tests {
             last_tick: Instant::now(),
             show_model_picker: false,
             model_picker_index: 0,
+            show_theme_picker: false,
+            theme_picker_index: 0,
             configured_models: Vec::new(),
             provider_modal: None,
             login_modal: None,
@@ -3890,6 +3947,8 @@ mod tests {
             last_tick: Instant::now(),
             show_model_picker: false,
             model_picker_index: 0,
+            show_theme_picker: false,
+            theme_picker_index: 0,
             configured_models: Vec::new(),
             provider_modal: None,
             login_modal: None,
@@ -3973,6 +4032,8 @@ mod tests {
             last_tick: Instant::now(),
             show_model_picker: false,
             model_picker_index: 0,
+            show_theme_picker: false,
+            theme_picker_index: 0,
             configured_models: Vec::new(),
             provider_modal: None,
             login_modal: None,

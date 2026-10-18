@@ -56,6 +56,15 @@ impl Provider for MistralProvider {
         &self,
         request: CompletionRequest,
     ) -> Result<CompletionResponse, CunetsError> {
+        // Codestral sometimes ignores an `auto` tool choice on the initial
+        // turn and answers with a capability disclaimer instead of emitting a
+        // tool call. Require one tool call initially, then return to `auto`
+        // after tool results so the model can finish with a normal answer.
+        let initial_turn = !request
+            .messages
+            .iter()
+            .any(|message| matches!(message.role, crate::Role::Tool));
+        let require_initial_tool = initial_turn && requires_initial_tool_call(&request.messages);
         let messages = convert_messages_to_chat_messages(request.messages);
         let tools = if request.tools.is_empty() {
             None
@@ -76,10 +85,18 @@ impl Provider for MistralProvider {
             )
         };
 
+        let tool_choice = tools.as_ref().map(|_| {
+            if require_initial_tool {
+                "any".to_string()
+            } else {
+                "auto".to_string()
+            }
+        });
         let req_body = ChatRequest {
             model: request.model,
             messages,
             tools,
+            tool_choice,
             temperature: request.temperature,
             max_tokens: None,
         };
@@ -144,5 +161,66 @@ impl Provider for MistralProvider {
             });
         }
         Ok(out)
+    }
+}
+
+fn requires_initial_tool_call(messages: &[crate::Message]) -> bool {
+    let Some(prompt) = messages
+        .iter()
+        .rev()
+        .find(|message| matches!(message.role, crate::Role::User))
+        .map(|message| message.content.to_lowercase())
+    else {
+        return false;
+    };
+
+    [
+        "build",
+        "create",
+        "edit",
+        "fix",
+        "implement",
+        "modify",
+        "refactor",
+        "test",
+        "run",
+        "inspect",
+        "analyz",
+        "web ui",
+        "website",
+        "web app",
+        "file",
+        "codebase",
+        "project",
+        "repository",
+    ]
+    .iter()
+    .any(|keyword| prompt.contains(keyword))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Message, Role};
+
+    fn user_prompt(content: &str) -> Vec<Message> {
+        vec![Message {
+            role: Role::User,
+            content: content.to_string(),
+            tool_calls: None,
+            tool_results: None,
+        }]
+    }
+
+    #[test]
+    fn only_actionable_requests_require_an_initial_tool_call() {
+        assert!(requires_initial_tool_call(&user_prompt(
+            "Build me a React based web UI"
+        )));
+        assert!(requires_initial_tool_call(&user_prompt(
+            "Inspect the project and fix the failing test"
+        )));
+        assert!(!requires_initial_tool_call(&user_prompt("What is Rust?")));
+        assert!(!requires_initial_tool_call(&user_prompt("Hello, how are you?")));
     }
 }

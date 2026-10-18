@@ -173,13 +173,20 @@ impl DevLogger {
     }
 
     fn dev_log_path() -> PathBuf {
-        let dir = if Path::new(".cunets").exists() {
-            Path::new(".cunets")
-        } else {
-            let _ = std::fs::create_dir_all(".cunets");
-            Path::new(".cunets")
-        };
-        dir.join("dev.log")
+        let current_dir = Path::new(".cunets");
+        let current_path = current_dir.join("dev.log");
+        let legacy_path = Path::new(".conets").join("dev.log");
+
+        if !current_path.exists() {
+            let _ = std::fs::create_dir_all(current_dir);
+            if legacy_path.exists() {
+                // Preserve diagnostics from the pre-rename application rather
+                // than making log readers search both locations forever.
+                let _ = std::fs::copy(&legacy_path, &current_path);
+            }
+        }
+
+        current_path
     }
 
     pub fn append_log(tag: &str, message: &str) {

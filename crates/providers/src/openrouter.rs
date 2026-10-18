@@ -83,6 +83,8 @@ pub struct ChatRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tools: Option<Vec<ChatTool>>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_choice: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub temperature: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_tokens: Option<u32>,
@@ -318,10 +320,12 @@ impl Provider for OpenRouterProvider {
             other => other.to_string(),
         };
 
+        let tool_choice = tools.as_ref().map(|_| "auto".to_string());
         let req_body = ChatRequest {
             model,
             messages,
             tools,
+            tool_choice,
             temperature: request.temperature,
             max_tokens: self.max_tokens.or(Some(3000)),
         };
@@ -396,5 +400,39 @@ impl Provider for OpenRouterProvider {
             });
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tool_choice_auto_is_serialized_for_tool_requests() {
+        let request = ChatRequest {
+            model: "codestral-latest".to_string(),
+            messages: vec![ChatMessage {
+                role: "user".to_string(),
+                content: Some("inspect the project".to_string()),
+                tool_calls: None,
+                tool_call_id: None,
+                name: None,
+            }],
+            tools: Some(vec![ChatTool {
+                tool_type: "function".to_string(),
+                function: ChatFunctionDefinition {
+                    name: "list_files".to_string(),
+                    description: "List files".to_string(),
+                    parameters: serde_json::json!({"type": "object"}),
+                },
+            }]),
+            tool_choice: Some("auto".to_string()),
+            temperature: None,
+            max_tokens: Some(3000),
+        };
+
+        let value = serde_json::to_value(request).unwrap();
+        assert_eq!(value["tool_choice"], "auto");
+        assert_eq!(value["tools"][0]["function"]["name"], "list_files");
     }
 }
