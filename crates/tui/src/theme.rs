@@ -365,7 +365,7 @@ impl Theme {
         let (r, g, b) = Self::signature_rgb();
         format!(
             "\n{}\n{}\n",
-            "  CUNETS".truecolor(r, g, b).bold(),
+            "  CUDOTS".truecolor(r, g, b).bold(),
             "  AI coding harness with codebase graph".truecolor(180, 180, 190)
         )
     }
@@ -380,7 +380,7 @@ impl Theme {
 
     pub fn assistant_header() -> String {
         let (r, g, b) = Self::signature_rgb();
-        format!("{}", " CUNETS ".truecolor(r, g, b).bold())
+        format!("{}", " CUDOTS ".truecolor(r, g, b).bold())
     }
 
     pub fn tool_call_badge(name: &str) -> String {
@@ -418,7 +418,7 @@ Available commands:
   /queue          List pending queued prompts
   /clear-queue    Clear all queued prompts
   /clear          Clear conversation viewport
-  /exit           Exit Cunets"
+  /exit           Exit Cudots"
     }
 
     pub fn theme_list() -> String {

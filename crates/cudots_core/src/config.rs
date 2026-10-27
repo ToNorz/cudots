@@ -1,4 +1,4 @@
-use crate::errors::CunetsError;
+use crate::errors::CudotsError;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -34,23 +34,23 @@ impl Config {
     pub fn default_config_path() -> PathBuf {
         #[cfg(test)]
         {
-            if let Ok(custom) = std::env::var("CUNETS_CONFIG_PATH") {
+            if let Ok(custom) = std::env::var("CUDOTS_CONFIG_PATH") {
                 return PathBuf::from(custom);
             }
-            return std::env::temp_dir().join("cunets_test_default_config.json");
+            return std::env::temp_dir().join("cudots_test_default_config.json");
         }
 
         #[cfg(not(test))]
         {
-            if let Ok(custom) = std::env::var("CUNETS_CONFIG_PATH") {
+            if let Ok(custom) = std::env::var("CUDOTS_CONFIG_PATH") {
                 return PathBuf::from(custom);
             }
 
             if let Ok(home) = std::env::var("HOME") {
-                return PathBuf::from(&home).join("cunets").join("credentials.json");
+                return PathBuf::from(&home).join("cudots").join("credentials.json");
             }
 
-            PathBuf::from(".cunets").join("config.json")
+            PathBuf::from(".cudots").join("config.json")
         }
     }
 
@@ -128,7 +128,7 @@ impl Config {
             .as_deref()
             .is_none_or(|v| v.trim().is_empty())
         {
-            if let Ok(provider) = std::env::var("CUNETS_DEFAULT_PROVIDER") {
+            if let Ok(provider) = std::env::var("CUDOTS_DEFAULT_PROVIDER") {
                 if !provider.trim().is_empty() {
                     cfg.default_provider = Some(provider);
                 }
@@ -139,28 +139,28 @@ impl Config {
             .as_deref()
             .is_none_or(|v| v.trim().is_empty())
         {
-            if let Ok(model) = std::env::var("CUNETS_DEFAULT_MODEL") {
+            if let Ok(model) = std::env::var("CUDOTS_DEFAULT_MODEL") {
                 if !model.trim().is_empty() {
                     cfg.default_model = Some(model);
                 }
             }
         }
-        if let Ok(val) = std::env::var("CUNETS_VERIFICATION_ENABLED") {
+        if let Ok(val) = std::env::var("CUDOTS_VERIFICATION_ENABLED") {
             if let Ok(b) = val.parse::<bool>() {
                 cfg.verification_enabled = Some(b);
             }
         }
-        if let Ok(val) = std::env::var("CUNETS_VERIFICATION_MAX_REPAIR_ROUNDS") {
+        if let Ok(val) = std::env::var("CUDOTS_VERIFICATION_MAX_REPAIR_ROUNDS") {
             if let Ok(n) = val.parse::<usize>() {
                 cfg.verification_max_repair_rounds = Some(n);
             }
         }
-        if let Ok(val) = std::env::var("CUNETS_VERIFICATION_SANDBOX_MODE") {
+        if let Ok(val) = std::env::var("CUDOTS_VERIFICATION_SANDBOX_MODE") {
             if !val.trim().is_empty() {
                 cfg.verification_sandbox_mode = Some(val.trim().to_lowercase());
             }
         }
-        if let Ok(val) = std::env::var("CUNETS_VERIFICATION_NETWORK_ENABLED") {
+        if let Ok(val) = std::env::var("CUDOTS_VERIFICATION_NETWORK_ENABLED") {
             if let Ok(b) = val.parse::<bool>() {
                 cfg.verification_network_enabled = Some(b);
             }
@@ -176,7 +176,7 @@ impl Config {
     fn legacy_config_paths() -> Vec<PathBuf> {
         #[cfg(not(test))]
         {
-            if std::env::var_os("CUNETS_CONFIG_PATH").is_some() {
+            if std::env::var_os("CUDOTS_CONFIG_PATH").is_some() {
                 return Vec::new();
             }
             let Some(home) = std::env::var_os("HOME") else {
@@ -184,8 +184,8 @@ impl Config {
             };
             let home = PathBuf::from(home);
             vec![
-                home.join(".cunets").join("config.json"),
-                home.join(".config").join("cunets").join("config.json"),
+                home.join(".cudots").join("config.json"),
+                home.join(".config").join("cudots").join("config.json"),
                 home.join(".config").join("conets").join("config.json"),
             ]
         }
@@ -221,30 +221,30 @@ impl Config {
         fill!(theme);
     }
 
-    pub fn load_from_file(path: &Path) -> Result<Self, CunetsError> {
+    pub fn load_from_file(path: &Path) -> Result<Self, CudotsError> {
         if !path.exists() {
             return Ok(Self::default());
         }
 
         let content = fs::read_to_string(path).map_err(|e| {
-            CunetsError::ConfigError(format!("Failed to read configuration: {}", e.kind()))
+            CudotsError::ConfigError(format!("Failed to read configuration: {}", e.kind()))
         })?;
 
         let cfg: Config = serde_json::from_str(&content).map_err(|_| {
-            CunetsError::ConfigError("Configuration file could not be parsed.".to_string())
+            CudotsError::ConfigError("Configuration file could not be parsed.".to_string())
         })?;
 
         Ok(cfg)
     }
 
-    pub fn save(&self) -> Result<(), CunetsError> {
+    pub fn save(&self) -> Result<(), CudotsError> {
         self.save_to(&Self::default_config_path())
     }
 
-    pub fn save_to(&self, path: &Path) -> Result<(), CunetsError> {
+    pub fn save_to(&self, path: &Path) -> Result<(), CudotsError> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(|e| {
-                CunetsError::ConfigError(format!(
+                CudotsError::ConfigError(format!(
                     "Failed to create configuration directory: {}",
                     e.kind()
                 ))
@@ -307,10 +307,10 @@ impl Config {
         };
 
         let json = serde_json::to_string_pretty(&to_save)
-            .map_err(|_| CunetsError::ConfigError("Failed to encode configuration.".to_string()))?;
+            .map_err(|_| CudotsError::ConfigError("Failed to encode configuration.".to_string()))?;
 
         fs::write(path, json).map_err(|e| {
-            CunetsError::ConfigError(format!("Failed to write configuration: {}", e.kind()))
+            CudotsError::ConfigError(format!("Failed to write configuration: {}", e.kind()))
         })?;
 
         #[cfg(unix)]
@@ -327,10 +327,10 @@ impl Config {
         path: &Path,
         provider: &str,
         key: String,
-    ) -> Result<(), CunetsError> {
+    ) -> Result<(), CudotsError> {
         let key = key.trim().to_string();
         if key.is_empty() {
-            return Err(CunetsError::ConfigError(
+            return Err(CudotsError::ConfigError(
                 "API key cannot be empty or whitespace".to_string(),
             ));
         }
@@ -340,7 +340,7 @@ impl Config {
             "openrouter" => self.openrouter_api_key = Some(key),
             "mistral" => self.mistral_api_key = Some(key),
             _ => {
-                return Err(CunetsError::ConfigError(format!(
+                return Err(CudotsError::ConfigError(format!(
                     "Unsupported provider: {}. Supported providers are gemini, openai, openrouter, mistral",
                     provider
                 )))
@@ -349,7 +349,7 @@ impl Config {
         self.save_to(path)
     }
 
-    pub fn set_key(&mut self, provider: &str, key: String) -> Result<(), CunetsError> {
+    pub fn set_key(&mut self, provider: &str, key: String) -> Result<(), CudotsError> {
         self.set_key_to(&Self::default_config_path(), provider, key)
     }
 }
@@ -442,17 +442,17 @@ mod tests {
         saved.default_provider = Some("openai".to_string());
         saved.save_to(path).unwrap();
 
-        std::env::set_var("CUNETS_CONFIG_PATH", path);
+        std::env::set_var("CUDOTS_CONFIG_PATH", path);
         std::env::set_var("OPENAI_API_KEY", "environment-key");
-        std::env::set_var("CUNETS_DEFAULT_PROVIDER", "gemini");
+        std::env::set_var("CUDOTS_DEFAULT_PROVIDER", "gemini");
 
         let loaded = Config::load();
 
         assert_eq!(loaded.openai_api_key.as_deref(), Some("saved-key"));
         assert_eq!(loaded.default_provider.as_deref(), Some("openai"));
 
-        std::env::remove_var("CUNETS_CONFIG_PATH");
+        std::env::remove_var("CUDOTS_CONFIG_PATH");
         std::env::remove_var("OPENAI_API_KEY");
-        std::env::remove_var("CUNETS_DEFAULT_PROVIDER");
+        std::env::remove_var("CUDOTS_DEFAULT_PROVIDER");
     }
 }

@@ -4,7 +4,7 @@
 //! deterministic local work only: no network calls, provider authentication,
 //! config writes, or workspace mutations.
 
-use cunets_core::Config;
+use cudots_core::Config;
 use serde_json::Value;
 use std::env;
 use std::hint::black_box;
@@ -76,7 +76,7 @@ fn build_cases() -> Vec<BenchCase> {
     for size in [
         16, 64, 256, 1_024, 4_096, 16_384, 65_536, 131_072, 262_144, 524_288,
     ] {
-        let input = "cunets developer benchmark token workload ".repeat(size / 40 + 1);
+        let input = "cudots developer benchmark token workload ".repeat(size / 40 + 1);
         cases.push(BenchCase {
             name: format!("tokens_{size}"),
             category: "context",
@@ -202,7 +202,7 @@ fn build_and_traverse_graph(depth: usize, seed: usize) -> u64 {
 
 fn print_table(results: &[ResultRow]) {
     let total: Duration = results.iter().map(|result| result.total).sum();
-    println!("Cunets offline development benchmark");
+    println!("Cudots offline development benchmark");
     println!(
         "Cases: {} | Iterations per case: {}",
         results.len(),

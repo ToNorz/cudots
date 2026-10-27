@@ -3,7 +3,7 @@ use crate::{
     ProviderCapabilities, Role, ToolCall, UsageMetrics,
 };
 use async_trait::async_trait;
-use cunets_core::errors::CunetsError;
+use cudots_core::errors::CudotsError;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 
@@ -197,9 +197,9 @@ pub fn convert_messages_to_chat_messages(messages: Vec<Message>) -> Vec<ChatMess
 pub fn parse_chat_response(
     data: ChatResponse,
     default_id: &str,
-) -> Result<CompletionResponse, CunetsError> {
+) -> Result<CompletionResponse, CudotsError> {
     if let Some(err) = data.error {
-        return Err(CunetsError::ProviderError(format!(
+        return Err(CudotsError::ProviderError(format!(
             "OpenAI API error: {}",
             err.message
         )));
@@ -207,7 +207,7 @@ pub fn parse_chat_response(
 
     let mut choices = data.choices.unwrap_or_default();
     let choice = choices.pop().ok_or_else(|| {
-        CunetsError::ProviderError("No choices returned in OpenAI response".to_string())
+        CudotsError::ProviderError("No choices returned in OpenAI response".to_string())
     })?;
 
     let mut tool_calls = Vec::new();
@@ -281,7 +281,7 @@ impl Provider for OpenAIProvider {
     async fn complete(
         &self,
         request: CompletionRequest,
-    ) -> Result<CompletionResponse, CunetsError> {
+    ) -> Result<CompletionResponse, CudotsError> {
         let chat_messages = convert_messages_to_chat_messages(request.messages);
 
         let tools = if request.tools.is_empty() {
@@ -331,25 +331,25 @@ impl Provider for OpenAIProvider {
             .json(&chat_req)
             .send()
             .await
-            .map_err(|e| CunetsError::ProviderError(e.to_string()))?;
+            .map_err(|e| CudotsError::ProviderError(e.to_string()))?;
 
         let status = res.status();
         let body_text = res
             .text()
             .await
-            .map_err(|e| CunetsError::ProviderError(e.to_string()))?;
+            .map_err(|e| CudotsError::ProviderError(e.to_string()))?;
 
         if !status.is_success() {
             if let Ok(err_data) = serde_json::from_str::<ChatResponse>(&body_text) {
                 if let Some(err) = err_data.error {
-                    return Err(CunetsError::ProviderError(format!(
+                    return Err(CudotsError::ProviderError(format!(
                         "OpenAI API error (HTTP {}): {}",
                         status.as_u16(),
                         err.message
                     )));
                 }
             }
-            return Err(CunetsError::ProviderError(format!(
+            return Err(CudotsError::ProviderError(format!(
                 "OpenAI API request failed (HTTP {}): {}",
                 status.as_u16(),
                 body_text
@@ -357,7 +357,7 @@ impl Provider for OpenAIProvider {
         }
 
         let chat_resp: ChatResponse = serde_json::from_str(&body_text).map_err(|e| {
-            CunetsError::ProviderError(format!(
+            CudotsError::ProviderError(format!(
                 "Failed to deserialize OpenAI response: {}. Body: {}",
                 e, body_text
             ))
@@ -366,7 +366,7 @@ impl Provider for OpenAIProvider {
         parse_chat_response(chat_resp, &request.model)
     }
 
-    async fn list_models(&self) -> Result<Vec<ModelInfo>, CunetsError> {
+    async fn list_models(&self) -> Result<Vec<ModelInfo>, CudotsError> {
         Ok(vec![
             ModelInfo {
                 id: "gpt-4o".to_string(),

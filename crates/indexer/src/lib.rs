@@ -1,6 +1,6 @@
 pub mod rust_parser;
 
-use cunets_core::errors::CunetsError;
+use cudots_core::errors::CudotsError;
 use graph::{CodebaseGraph, Edge, Node, NodeKind};
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -85,7 +85,7 @@ impl Indexer {
                     | "Pods"
                     | "Carthage"
                     | ".cargo"
-                    | ".cunets"
+                    | ".cudots"
                     | "site-packages"
                     | "bower_components"
                     | "third_party"
@@ -140,9 +140,9 @@ impl Indexer {
         false
     }
 
-    pub fn compute_file_hash(path: &Path) -> Result<String, CunetsError> {
+    pub fn compute_file_hash(path: &Path) -> Result<String, CudotsError> {
         let content = fs::read(path).map_err(|e| {
-            CunetsError::ConfigError(format!(
+            CudotsError::ConfigError(format!(
                 "Failed to read file for hashing {}: {}",
                 path.display(),
                 e
@@ -153,7 +153,7 @@ impl Indexer {
         Ok(format!("{:x}", hasher.finalize()))
     }
 
-    pub fn index_workspace(&self, workspace_root: &Path) -> Result<IndexStats, CunetsError> {
+    pub fn index_workspace(&self, workspace_root: &Path) -> Result<IndexStats, CudotsError> {
         let mut stats = IndexStats::default();
 
         let walker = WalkDir::new(workspace_root)
@@ -182,7 +182,7 @@ impl Indexer {
                             | "Pods"
                             | "Carthage"
                             | ".cargo"
-                            | ".cunets"
+                            | ".cudots"
                             | "dist"
                             | "build"
                             | "out"
@@ -252,7 +252,7 @@ impl Indexer {
         &self,
         full_path: &Path,
         rel_path: &str,
-    ) -> Result<(Vec<Node>, Vec<Edge>), CunetsError> {
+    ) -> Result<(Vec<Node>, Vec<Edge>), CudotsError> {
         let content = match fs::read_to_string(full_path) {
             Ok(c) => c,
             Err(_) => return Ok((Vec::new(), Vec::new())),

@@ -1,7 +1,7 @@
 use thiserror::Error;
 
 #[derive(Error, Debug)]
-pub enum CunetsError {
+pub enum CudotsError {
     #[error("Configuration error: {0}")]
     ConfigError(String),
     #[error("Provider error: {0}")]

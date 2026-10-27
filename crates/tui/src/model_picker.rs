@@ -4,7 +4,7 @@ use crossterm::{
     execute,
     terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
 };
-use cunets_core::Config;
+use cudots_core::Config;
 use ratatui::{
     backend::CrosstermBackend,
     layout::Rect,
@@ -299,7 +299,7 @@ fn render_dialog_frame(
                     Style::default().fg(Theme::primary()),
                 ),
                 Span::styled(
-                    "cunets  (then choose OpenAI, Gemini, OpenRouter, or Mistral)",
+                    "cudots  (then choose OpenAI, Gemini, OpenRouter, or Mistral)",
                     Style::default().fg(Theme::text_bright()),
                 ),
             ]),
@@ -315,7 +315,7 @@ fn render_dialog_frame(
                     Style::default().fg(Theme::primary()),
                 ),
                 Span::styled(
-                    "cunets config set-key openai <KEY>",
+                    "cudots config set-key openai <KEY>",
                     Style::default().fg(Theme::text_bright()),
                 ),
             ]),
@@ -325,7 +325,7 @@ fn render_dialog_frame(
                     Style::default().fg(Theme::primary()),
                 ),
                 Span::styled(
-                    "cunets config set-key gemini <KEY>",
+                    "cudots config set-key gemini <KEY>",
                     Style::default().fg(Theme::text_bright()),
                 ),
             ]),
@@ -335,7 +335,7 @@ fn render_dialog_frame(
                     Style::default().fg(Theme::primary()),
                 ),
                 Span::styled(
-                    "cunets config set-key openrouter <KEY>",
+                    "cudots config set-key openrouter <KEY>",
                     Style::default().fg(Theme::text_bright()),
                 ),
             ]),
@@ -345,7 +345,7 @@ fn render_dialog_frame(
                     Style::default().fg(Theme::primary()),
                 ),
                 Span::styled(
-                    "cunets config set-key mistral <KEY>",
+                    "cudots config set-key mistral <KEY>",
                     Style::default().fg(Theme::text_bright()),
                 ),
             ]),

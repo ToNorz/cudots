@@ -2,14 +2,14 @@
 name = "cli"
 version = "0.1.0"
 edition = "2021"
-default-run = "cunets"
+default-run = "cudots"
 
 [[bin]]
-name = "cunets"
+name = "cudots"
 path = "src/main.rs"
 
 [dependencies]
-cunets_core = { path = "../cunets_core" }
+cudots_core = { path = "../cudots_core" }
 providers = { path = "../providers" }
 storage = { path = "../storage" }
 graph = { path = "../graph" }

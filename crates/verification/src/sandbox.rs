@@ -1,5 +1,5 @@
 use crate::types::{CheckStatus, SandboxMode, VerificationLimits};
-use cunets_core::errors::CunetsError;
+use cudots_core::errors::CudotsError;
 use std::collections::HashSet;
 use std::path::Path;
 use std::process::Stdio;
@@ -36,7 +36,7 @@ impl SandboxRunner {
             || upper.starts_with("OPENROUTER_")
             || upper.starts_with("MISTRAL_")
             || upper.starts_with("ANTHROPIC_")
-            || upper.starts_with("CUNETS_")
+            || upper.starts_with("CUDOTS_")
     }
 
     pub fn sanitize_environment(network_enabled: bool) -> Vec<(String, String)> {
@@ -122,7 +122,7 @@ impl SandboxRunner {
         args: &[&str],
         mode: &SandboxMode,
         limits: &VerificationLimits,
-    ) -> Result<RawExecutionResult, CunetsError> {
+    ) -> Result<RawExecutionResult, CudotsError> {
         match mode {
             SandboxMode::Container => {
                 Self::execute_container(working_dir, cmd_name, args, limits).await
@@ -138,7 +138,7 @@ impl SandboxRunner {
         cmd_name: &str,
         args: &[&str],
         limits: &VerificationLimits,
-    ) -> Result<RawExecutionResult, CunetsError> {
+    ) -> Result<RawExecutionResult, CudotsError> {
         let start = std::time::Instant::now();
         let sanitized_env = Self::sanitize_environment(limits.network_enabled);
 
@@ -162,9 +162,9 @@ impl SandboxRunner {
         #[allow(unused_mut)]
         let mut child = cmd.spawn().map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
-                CunetsError::ToolError(format!("Command '{}' not found in environment", cmd_name))
+                CudotsError::ToolError(format!("Command '{}' not found in environment", cmd_name))
             } else {
-                CunetsError::ToolError(format!("Failed to spawn {}: {}", cmd_name, e))
+                CudotsError::ToolError(format!("Failed to spawn {}: {}", cmd_name, e))
             }
         })?;
 
@@ -197,7 +197,7 @@ impl SandboxRunner {
                     duration_ms,
                 })
             }
-            Ok(Err(e)) => Err(CunetsError::ToolError(format!(
+            Ok(Err(e)) => Err(CudotsError::ToolError(format!(
                 "Command execution error: {}",
                 e
             ))),
@@ -234,13 +234,13 @@ impl SandboxRunner {
         cmd_name: &str,
         args: &[&str],
         limits: &VerificationLimits,
-    ) -> Result<RawExecutionResult, CunetsError> {
+    ) -> Result<RawExecutionResult, CudotsError> {
         let container_runtime = if Self::is_executable_available("podman") {
             "podman"
         } else if Self::is_executable_available("docker") {
             "docker"
         } else {
-            return Err(CunetsError::ToolError(
+            return Err(CudotsError::ToolError(
                 "Container sandbox requested, but neither rootless 'podman' nor 'docker' is available. Refusing unrestricted host fallback.".to_string(),
             ));
         };

@@ -1,5 +1,5 @@
 use clap::{Parser, Subcommand};
-use cunets_core::Config;
+use cudots_core::Config;
 use graph::CodebaseGraph;
 use indexer::Indexer;
 use providers::{
@@ -14,7 +14,7 @@ use storage::Storage;
 use tools::{Tool, ToolContext};
 
 #[derive(Parser, Debug)]
-#[command(name = "cunets")]
+#[command(name = "cudots")]
 #[command(about = "Terminal-native AI coding harness", long_about = None)]
 struct Cli {
     #[command(subcommand)]
@@ -70,15 +70,15 @@ enum GraphAction {
 }
 
 fn open_graph() -> anyhow::Result<(Arc<Storage>, Arc<CodebaseGraph>)> {
-    let cunets_dir = if Path::new(".cunets").exists() {
-        Path::new(".cunets")
+    let cudots_dir = if Path::new(".cudots").exists() {
+        Path::new(".cudots")
     } else {
-        Path::new(".cunets")
+        Path::new(".cudots")
     };
-    if !cunets_dir.exists() {
-        fs::create_dir_all(cunets_dir)?;
+    if !cudots_dir.exists() {
+        fs::create_dir_all(cudots_dir)?;
     }
-    let db_path = cunets_dir.join("graph.db");
+    let db_path = cudots_dir.join("graph.db");
     let storage = Arc::new(Storage::open(db_path)?);
     let graph = Arc::new(CodebaseGraph::new(storage.clone()));
     Ok((storage, graph))
@@ -186,7 +186,7 @@ async fn main() -> anyhow::Result<()> {
                 });
 
             let Some(provider_name) = provider_name else {
-                println!("No provider is configured. Start `cunets` to add an API key in the app.");
+                println!("No provider is configured. Start `cudots` to add an API key in the app.");
                 return Ok(());
             };
 
@@ -304,7 +304,7 @@ async fn main() -> anyhow::Result<()> {
         }
         Some(Commands::Config { action }) => match action {
             ConfigAction::Show => {
-                println!("Cunets Configuration:");
+                println!("Cudots Configuration:");
                 println!("---------------------");
                 println!(
                     "Default Provider: {}",

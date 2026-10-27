@@ -8,7 +8,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
- "cunets_core",
+ "cudots_core",
  "observability",
  "providers",
  "safety",
@@ -238,7 +238,7 @@ dependencies = [
  "anyhow",
  "clap",
  "context",
- "cunets_core",
+ "cudots_core",
  "graph",
  "indexer",
  "providers",
@@ -299,7 +299,7 @@ dependencies = [
 name = "context"
 version = "0.1.0"
 dependencies = [
- "cunets_core",
+ "cudots_core",
  "graph",
  "serde",
  "serde_json",
@@ -386,7 +386,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "cunets_core"
+name = "cudots_core"
 version = "0.1.0"
 dependencies = [
  "serde",
@@ -434,7 +434,7 @@ name = "dev-bench"
 version = "0.1.0"
 dependencies = [
  "context",
- "cunets_core",
+ "cudots_core",
  "serde_json",
 ]
 
@@ -657,7 +657,7 @@ dependencies = [
 name = "graph"
 version = "0.1.0"
 dependencies = [
- "cunets_core",
+ "cudots_core",
  "serde",
  "serde_json",
  "storage",
@@ -955,7 +955,7 @@ dependencies = [
 name = "indexer"
 version = "0.1.0"
 dependencies = [
- "cunets_core",
+ "cudots_core",
  "graph",
  "serde",
  "serde_json",
@@ -1325,7 +1325,7 @@ name = "providers"
 version = "0.1.0"
 dependencies = [
  "async-trait",
- "cunets_core",
+ "cudots_core",
  "reqwest",
  "serde",
  "serde_json",
@@ -1542,7 +1542,7 @@ checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 name = "safety"
 version = "0.1.0"
 dependencies = [
- "cunets_core",
+ "cudots_core",
  "serde",
  "tempfile",
  "thiserror",
@@ -1751,7 +1751,7 @@ checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 name = "storage"
 version = "0.1.0"
 dependencies = [
- "cunets_core",
+ "cudots_core",
  "rusqlite",
  "serde",
  "serde_json",
@@ -1974,7 +1974,7 @@ name = "tools"
 version = "0.1.0"
 dependencies = [
  "async-trait",
- "cunets_core",
+ "cudots_core",
  "graph",
  "indexer",
  "providers",
@@ -2109,7 +2109,7 @@ dependencies = [
  "colored",
  "context",
  "crossterm",
- "cunets_core",
+ "cudots_core",
  "graph",
  "indexer",
  "indicatif",
@@ -2224,7 +2224,7 @@ checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 name = "verification"
 version = "0.1.0"
 dependencies = [
- "cunets_core",
+ "cudots_core",
  "libc",
  "serde",
  "serde_json",

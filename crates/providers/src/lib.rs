@@ -8,7 +8,7 @@ pub use mistral::MistralProvider;
 pub use openai::OpenAIProvider;
 pub use openrouter::OpenRouterProvider;
 
-use cunets_core::errors::CunetsError;
+use cudots_core::errors::CudotsError;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -103,8 +103,8 @@ pub struct CompletionResponse {
 pub trait Provider: Send + Sync {
     fn capabilities(&self) -> ProviderCapabilities;
     async fn complete(&self, request: CompletionRequest)
-        -> Result<CompletionResponse, CunetsError>;
-    async fn list_models(&self) -> Result<Vec<ModelInfo>, CunetsError> {
+        -> Result<CompletionResponse, CudotsError>;
+    async fn list_models(&self) -> Result<Vec<ModelInfo>, CudotsError> {
         Ok(vec![])
     }
 }

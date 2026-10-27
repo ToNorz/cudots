@@ -10,17 +10,17 @@ pub use types::{
     CheckResult, CheckStage, CheckStatus, SandboxMode, VerificationLimits, VerificationSuiteResult,
 };
 
-use cunets_core::errors::CunetsError;
+use cudots_core::errors::CudotsError;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::process::Stdio;
 use tokio::process::Command;
 
-pub const CUNETS_COAUTHOR: &str =
-    "Co-authored-by: Cunets <195321707+Cunets@users.noreply.github.com>";
+pub const CUDOTS_COAUTHOR: &str =
+    "Co-authored-by: Cudots <195321707+Cudots@users.noreply.github.com>";
 
 pub fn format_commit_message_with_coauthor(msg: &str) -> String {
-    let trailer = CUNETS_COAUTHOR;
+    let trailer = CUDOTS_COAUTHOR;
     if msg.contains(trailer) {
         return msg.to_string();
     }
@@ -49,7 +49,7 @@ impl Verifier {
         args: &[&str],
         working_dir: &Path,
         timeout_secs: u64,
-    ) -> Result<CommandOutput, CunetsError> {
+    ) -> Result<CommandOutput, CudotsError> {
         let start = std::time::Instant::now();
 
         let child = Command::new(cmd_name)
@@ -58,18 +58,18 @@ impl Verifier {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(|e| CunetsError::ToolError(format!("Failed to spawn {}: {}", cmd_name, e)))?;
+            .map_err(|e| CudotsError::ToolError(format!("Failed to spawn {}: {}", cmd_name, e)))?;
 
         let timeout_duration = std::time::Duration::from_secs(timeout_secs);
         let output = tokio::time::timeout(timeout_duration, child.wait_with_output())
             .await
             .map_err(|_| {
-                CunetsError::ToolError(format!(
+                CudotsError::ToolError(format!(
                     "Command '{}' timed out after {}s",
                     cmd_name, timeout_secs
                 ))
             })?
-            .map_err(|e| CunetsError::ToolError(format!("Command execution failed: {}", e)))?;
+            .map_err(|e| CudotsError::ToolError(format!("Command execution failed: {}", e)))?;
 
         let duration_ms = start.elapsed().as_millis() as u64;
 
@@ -89,7 +89,7 @@ impl Verifier {
         working_dir: &Path,
         command_line: &str,
         timeout_secs: u64,
-    ) -> Result<CommandOutput, CunetsError> {
+    ) -> Result<CommandOutput, CudotsError> {
         #[cfg(target_os = "windows")]
         let (shell, flag) = ("cmd.exe", "/C");
         #[cfg(not(target_os = "windows"))]
@@ -101,7 +101,7 @@ impl Verifier {
     pub async fn run_tests(
         working_dir: &Path,
         filter: Option<&str>,
-    ) -> Result<CommandOutput, CunetsError> {
+    ) -> Result<CommandOutput, CudotsError> {
         let mut args = vec!["test"];
         if let Some(f) = filter {
             args.push("--");
@@ -110,18 +110,18 @@ impl Verifier {
         Self::run_command("cargo", &args, working_dir, 60).await
     }
 
-    pub async fn run_build(working_dir: &Path) -> Result<CommandOutput, CunetsError> {
+    pub async fn run_build(working_dir: &Path) -> Result<CommandOutput, CudotsError> {
         Self::run_command("cargo", &["check"], working_dir, 60).await
     }
 
-    pub async fn git_status(working_dir: &Path) -> Result<CommandOutput, CunetsError> {
+    pub async fn git_status(working_dir: &Path) -> Result<CommandOutput, CudotsError> {
         Self::run_command("git", &["status", "--porcelain"], working_dir, 15).await
     }
 
     pub async fn git_diff(
         working_dir: &Path,
         file_path: Option<&str>,
-    ) -> Result<CommandOutput, CunetsError> {
+    ) -> Result<CommandOutput, CudotsError> {
         let mut args = vec!["diff"];
         if let Some(path) = file_path {
             args.push("--");
@@ -135,7 +135,7 @@ impl Verifier {
         message: &str,
         files: Option<&[String]>,
         auto_stage: bool,
-    ) -> Result<CommandOutput, CunetsError> {
+    ) -> Result<CommandOutput, CudotsError> {
         if let Some(files) = files {
             if !files.is_empty() {
                 let mut add_args: Vec<&str> = vec!["add", "--"];
@@ -160,7 +160,7 @@ impl Verifier {
     pub async fn git_log(
         working_dir: &Path,
         max_count: usize,
-    ) -> Result<CommandOutput, CunetsError> {
+    ) -> Result<CommandOutput, CudotsError> {
         let count_str = format!("-n{}", max_count.max(1));
         Self::run_command("git", &["log", "--oneline", &count_str], working_dir, 15).await
     }
@@ -189,16 +189,16 @@ mod tests {
         let original = "fix: update markdown parser block handling";
         let formatted = format_commit_message_with_coauthor(original);
         assert!(formatted.starts_with(original));
-        assert!(formatted.contains(CUNETS_COAUTHOR));
+        assert!(formatted.contains(CUDOTS_COAUTHOR));
         assert_eq!(
             formatted,
-            "fix: update markdown parser block handling\n\nCo-authored-by: Cunets <195321707+Cunets@users.noreply.github.com>"
+            "fix: update markdown parser block handling\n\nCo-authored-by: Cudots <195321707+Cudots@users.noreply.github.com>"
         );
     }
 
     #[test]
     fn test_format_commit_message_preserves_existing_coauthor() {
-        let original = "feat: add git tooling\n\nCo-authored-by: Cunets <195321707+Cunets@users.noreply.github.com>";
+        let original = "feat: add git tooling\n\nCo-authored-by: Cudots <195321707+Cudots@users.noreply.github.com>";
         let formatted = format_commit_message_with_coauthor(original);
         assert_eq!(formatted, original);
     }
@@ -206,11 +206,11 @@ mod tests {
     #[tokio::test]
     async fn test_run_command_echo() {
         let cwd = std::env::current_dir().unwrap();
-        let res = Verifier::run_command("echo", &["cunets_test"], &cwd, 5)
+        let res = Verifier::run_command("echo", &["cudots_test"], &cwd, 5)
             .await
             .unwrap();
         assert!(res.success);
-        assert!(res.stdout.contains("cunets_test"));
+        assert!(res.stdout.contains("cudots_test"));
     }
 
     #[tokio::test]

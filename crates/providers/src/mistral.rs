@@ -6,7 +6,7 @@ use crate::{
     CompletionRequest, CompletionResponse, ModelInfo, Provider, ProviderCapabilities,
 };
 use async_trait::async_trait;
-use cunets_core::errors::CunetsError;
+use cudots_core::errors::CudotsError;
 use reqwest::Client;
 use serde::Deserialize;
 
@@ -55,7 +55,7 @@ impl Provider for MistralProvider {
     async fn complete(
         &self,
         request: CompletionRequest,
-    ) -> Result<CompletionResponse, CunetsError> {
+    ) -> Result<CompletionResponse, CudotsError> {
         // Codestral sometimes ignores an `auto` tool choice on the initial
         // turn and answers with a capability disclaimer instead of emitting a
         // tool call. Require one tool call initially, then return to `auto`
@@ -109,11 +109,11 @@ impl Provider for MistralProvider {
             .json(&req_body)
             .send()
             .await
-            .map_err(|e| CunetsError::ProviderError(e.to_string()))?;
+            .map_err(|e| CudotsError::ProviderError(e.to_string()))?;
 
         if !res.status().is_success() {
             let text = res.text().await.unwrap_or_default();
-            return Err(CunetsError::ProviderError(format!(
+            return Err(CudotsError::ProviderError(format!(
                 "Mistral API error: {}",
                 text
             )));
@@ -122,13 +122,13 @@ impl Provider for MistralProvider {
         let data: ChatResponse = res
             .json()
             .await
-            .map_err(|e| CunetsError::ProviderError(e.to_string()))?;
+            .map_err(|e| CudotsError::ProviderError(e.to_string()))?;
 
         let fallback_id = format!("mistral-{}", uuid::Uuid::new_v4());
         parse_chat_response(data, &fallback_id)
     }
 
-    async fn list_models(&self) -> Result<Vec<ModelInfo>, CunetsError> {
+    async fn list_models(&self) -> Result<Vec<ModelInfo>, CudotsError> {
         let url = "https://api.mistral.ai/v1/models";
         let res = self
             .client
@@ -136,11 +136,11 @@ impl Provider for MistralProvider {
             .header("Authorization", format!("Bearer {}", self.api_key))
             .send()
             .await
-            .map_err(|e| CunetsError::ProviderError(e.to_string()))?;
+            .map_err(|e| CudotsError::ProviderError(e.to_string()))?;
 
         if !res.status().is_success() {
             let text = res.text().await.unwrap_or_default();
-            return Err(CunetsError::ProviderError(format!(
+            return Err(CudotsError::ProviderError(format!(
                 "Mistral ListModels error: {}",
                 text
             )));
@@ -149,7 +149,7 @@ impl Provider for MistralProvider {
         let data: MistralModelsResp = res
             .json()
             .await
-            .map_err(|e| CunetsError::ProviderError(e.to_string()))?;
+            .map_err(|e| CudotsError::ProviderError(e.to_string()))?;
 
         let mut out = Vec::new();
         for m in data.data.unwrap_or_default() {

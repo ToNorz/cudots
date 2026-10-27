@@ -1,6 +1,6 @@
 pub mod progress;
 
-use cunets_core::errors::CunetsError;
+use cudots_core::errors::CudotsError;
 use observability::{DevLogger, TokenTracker, UsageSummary};
 use progress::ProgressController;
 use providers::{CompletionRequest, FinishReason, Message, Provider, Role, ToolResult};
@@ -57,7 +57,7 @@ impl Agent {
         &self,
         prompt: String,
         tool_context: &ToolContext,
-    ) -> Result<AgentOutput, CunetsError> {
+    ) -> Result<AgentOutput, CudotsError> {
         let mut messages = Vec::new();
         if let Some(sys) = &self.system_prompt {
             messages.push(Message {
@@ -82,7 +82,7 @@ impl Agent {
         &self,
         mut messages: Vec<Message>,
         tool_context: &ToolContext,
-    ) -> Result<(AgentOutput, Vec<Message>), CunetsError> {
+    ) -> Result<(AgentOutput, Vec<Message>), CudotsError> {
         let tool_defs: Vec<_> = self.tools.iter().map(|t| t.definition()).collect();
         let mut progress = ProgressController::new(self.max_turns, 3);
         let mut tracker = TokenTracker::for_model(&self.model);
@@ -92,7 +92,7 @@ impl Agent {
 
         loop {
             if turn >= self.max_turns {
-                return Err(CunetsError::ProviderError(format!(
+                return Err(CudotsError::ProviderError(format!(
                     "Turn limit reached: task exceeded max allowed turns ({}) without terminating.",
                     self.max_turns
                 )));
@@ -372,7 +372,7 @@ Maximum repair rounds ({}) reached. Please halt further automated modification a
                     ));
                 }
                 FinishReason::Error(e) => {
-                    return Err(CunetsError::ProviderError(format!("Provider error: {}", e)));
+                    return Err(CudotsError::ProviderError(format!("Provider error: {}", e)));
                 }
             }
         }
@@ -403,15 +403,15 @@ mod tests {
         async fn complete(
             &self,
             _request: CompletionRequest,
-        ) -> Result<providers::CompletionResponse, CunetsError> {
+        ) -> Result<providers::CompletionResponse, CudotsError> {
             let mut list = self.responses.lock().unwrap();
             if list.is_empty() {
-                return Err(CunetsError::ProviderError("No response left".to_string()));
+                return Err(CudotsError::ProviderError("No response left".to_string()));
             }
             Ok(list.remove(0))
         }
 
-        async fn list_models(&self) -> Result<Vec<ModelInfo>, CunetsError> {
+        async fn list_models(&self) -> Result<Vec<ModelInfo>, CudotsError> {
             Ok(vec![])
         }
     }
@@ -433,7 +433,7 @@ mod tests {
             &self,
             args: serde_json::Value,
             _ctx: &ToolContext,
-        ) -> Result<serde_json::Value, CunetsError> {
+        ) -> Result<serde_json::Value, CudotsError> {
             Ok(args)
         }
     }

@@ -5,7 +5,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
-cunets_core = { path = "../cunets_core" }
+cudots_core = { path = "../cudots_core" }
 context = { path = "../context" }
 serde_json = { workspace = true }
 

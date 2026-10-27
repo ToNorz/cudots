@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-cunets_core = { path = "../cunets_core" }
+cudots_core = { path = "../cudots_core" }
 storage = { path = "../storage" }
 serde = { workspace = true }
 serde_json = { workspace = true }

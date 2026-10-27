@@ -123,7 +123,7 @@ fn ui(f: &mut Frame, app: &mut App) {
     // 1. Header using the active theme (no emojis)
     let title = Paragraph::new(Line::from(vec![
         Span::styled(
-            " CUNETS ",
+            " CUDOTS ",
             Style::default()
                 .fg(Theme::primary_dark())
                 .add_modifier(Modifier::BOLD),

@@ -5,7 +5,7 @@ edition = "2021"
 
 [dependencies]
 unicode-width = "0.2"
-cunets_core = { path = "../cunets_core" }
+cudots_core = { path = "../cudots_core" }
 agent = { path = "../agent" }
 providers = { path = "../providers" }
 graph = { path = "../graph" }

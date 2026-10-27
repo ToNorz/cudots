@@ -1,4 +1,4 @@
-use cunets_core::errors::CunetsError;
+use cudots_core::errors::CudotsError;
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -29,9 +29,9 @@ pub struct Storage {
 }
 
 impl Storage {
-    pub fn open<P: AsRef<Path>>(path: P) -> Result<Self, CunetsError> {
+    pub fn open<P: AsRef<Path>>(path: P) -> Result<Self, CudotsError> {
         let conn = Connection::open(path).map_err(|e| {
-            CunetsError::ConfigError(format!("Failed to open SQLite database: {}", e))
+            CudotsError::ConfigError(format!("Failed to open SQLite database: {}", e))
         })?;
         let storage = Self {
             conn: Mutex::new(conn),
@@ -40,9 +40,9 @@ impl Storage {
         Ok(storage)
     }
 
-    pub fn in_memory() -> Result<Self, CunetsError> {
+    pub fn in_memory() -> Result<Self, CudotsError> {
         let conn = Connection::open_in_memory().map_err(|e| {
-            CunetsError::ConfigError(format!("Failed to open in-memory SQLite: {}", e))
+            CudotsError::ConfigError(format!("Failed to open in-memory SQLite: {}", e))
         })?;
         let storage = Self {
             conn: Mutex::new(conn),
@@ -51,7 +51,7 @@ impl Storage {
         Ok(storage)
     }
 
-    fn init_schema(&self) -> Result<(), CunetsError> {
+    fn init_schema(&self) -> Result<(), CudotsError> {
         let conn = self.conn.lock().unwrap();
         conn.execute_batch(
             r#"
@@ -94,13 +94,13 @@ impl Storage {
             "#,
         )
         .map_err(|e| {
-            CunetsError::ConfigError(format!("Failed to initialize database schema: {}", e))
+            CudotsError::ConfigError(format!("Failed to initialize database schema: {}", e))
         })?;
 
         Ok(())
     }
 
-    pub fn insert_node(&self, node: &DbNode) -> Result<(), CunetsError> {
+    pub fn insert_node(&self, node: &DbNode) -> Result<(), CudotsError> {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
@@ -129,12 +129,12 @@ impl Storage {
                 now
             ],
         )
-        .map_err(|e| CunetsError::ConfigError(format!("Error inserting node: {}", e)))?;
+        .map_err(|e| CudotsError::ConfigError(format!("Error inserting node: {}", e)))?;
 
         Ok(())
     }
 
-    pub fn insert_edge(&self, edge: &DbEdge) -> Result<(), CunetsError> {
+    pub fn insert_edge(&self, edge: &DbEdge) -> Result<(), CudotsError> {
         let conn = self.conn.lock().unwrap();
         conn.execute(
             "INSERT INTO edges (source_id, target_id, kind, provenance, confidence)
@@ -150,52 +150,52 @@ impl Storage {
                 edge.confidence
             ],
         )
-        .map_err(|e| CunetsError::ConfigError(format!("Error inserting edge: {}", e)))?;
+        .map_err(|e| CudotsError::ConfigError(format!("Error inserting edge: {}", e)))?;
 
         Ok(())
     }
 
-    pub fn delete_nodes_and_edges_for_path(&self, path: &str) -> Result<(), CunetsError> {
+    pub fn delete_nodes_and_edges_for_path(&self, path: &str) -> Result<(), CudotsError> {
         let conn = self.conn.lock().unwrap();
         conn.execute(
             "DELETE FROM edges WHERE source_id IN (SELECT id FROM nodes WHERE path = ?1)
              OR target_id IN (SELECT id FROM nodes WHERE path = ?1)",
             params![path],
         )
-        .map_err(|e| CunetsError::ConfigError(format!("Error deleting edges for path: {}", e)))?;
+        .map_err(|e| CudotsError::ConfigError(format!("Error deleting edges for path: {}", e)))?;
 
         conn.execute("DELETE FROM nodes WHERE path = ?1", params![path])
             .map_err(|e| {
-                CunetsError::ConfigError(format!("Error deleting nodes for path: {}", e))
+                CudotsError::ConfigError(format!("Error deleting nodes for path: {}", e))
             })?;
 
         Ok(())
     }
 
-    pub fn get_file_hash(&self, path: &str) -> Result<Option<String>, CunetsError> {
+    pub fn get_file_hash(&self, path: &str) -> Result<Option<String>, CudotsError> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn
             .prepare("SELECT content_hash FROM file_hashes WHERE path = ?1")
-            .map_err(|e| CunetsError::ConfigError(format!("Prepare query failed: {}", e)))?;
+            .map_err(|e| CudotsError::ConfigError(format!("Prepare query failed: {}", e)))?;
 
         let mut rows = stmt
             .query(params![path])
-            .map_err(|e| CunetsError::ConfigError(format!("Query failed: {}", e)))?;
+            .map_err(|e| CudotsError::ConfigError(format!("Query failed: {}", e)))?;
 
         if let Some(row) = rows
             .next()
-            .map_err(|e| CunetsError::ConfigError(e.to_string()))?
+            .map_err(|e| CudotsError::ConfigError(e.to_string()))?
         {
             let hash: String = row
                 .get(0)
-                .map_err(|e| CunetsError::ConfigError(e.to_string()))?;
+                .map_err(|e| CudotsError::ConfigError(e.to_string()))?;
             Ok(Some(hash))
         } else {
             Ok(None)
         }
     }
 
-    pub fn set_file_hash(&self, path: &str, hash: &str) -> Result<(), CunetsError> {
+    pub fn set_file_hash(&self, path: &str, hash: &str) -> Result<(), CudotsError> {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
@@ -210,19 +210,19 @@ impl Storage {
                 last_indexed = excluded.last_indexed",
             params![path, hash, now],
         )
-        .map_err(|e| CunetsError::ConfigError(format!("Failed to set file hash: {}", e)))?;
+        .map_err(|e| CudotsError::ConfigError(format!("Failed to set file hash: {}", e)))?;
 
         Ok(())
     }
 
-    pub fn find_nodes_by_name(&self, name: &str) -> Result<Vec<DbNode>, CunetsError> {
+    pub fn find_nodes_by_name(&self, name: &str) -> Result<Vec<DbNode>, CudotsError> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn
             .prepare(
                 "SELECT id, kind, name, path, start_line, end_line, metadata
                  FROM nodes WHERE name = ?1 OR name LIKE ?2 LIMIT 50",
             )
-            .map_err(|e| CunetsError::ConfigError(e.to_string()))?;
+            .map_err(|e| CudotsError::ConfigError(e.to_string()))?;
 
         let pattern = format!("%{}%", name);
         let rows = stmt
@@ -237,68 +237,68 @@ impl Storage {
                     metadata: row.get(6)?,
                 })
             })
-            .map_err(|e| CunetsError::ConfigError(e.to_string()))?;
+            .map_err(|e| CudotsError::ConfigError(e.to_string()))?;
 
         let mut out = Vec::new();
         for r in rows {
-            out.push(r.map_err(|e| CunetsError::ConfigError(e.to_string()))?);
+            out.push(r.map_err(|e| CudotsError::ConfigError(e.to_string()))?);
         }
         Ok(out)
     }
 
-    pub fn get_node(&self, id: &str) -> Result<Option<DbNode>, CunetsError> {
+    pub fn get_node(&self, id: &str) -> Result<Option<DbNode>, CudotsError> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn
             .prepare(
                 "SELECT id, kind, name, path, start_line, end_line, metadata
                  FROM nodes WHERE id = ?1",
             )
-            .map_err(|e| CunetsError::ConfigError(e.to_string()))?;
+            .map_err(|e| CudotsError::ConfigError(e.to_string()))?;
 
         let mut rows = stmt
             .query(params![id])
-            .map_err(|e| CunetsError::ConfigError(e.to_string()))?;
+            .map_err(|e| CudotsError::ConfigError(e.to_string()))?;
 
         if let Some(row) = rows
             .next()
-            .map_err(|e| CunetsError::ConfigError(e.to_string()))?
+            .map_err(|e| CudotsError::ConfigError(e.to_string()))?
         {
             Ok(Some(DbNode {
                 id: row
                     .get(0)
-                    .map_err(|e| CunetsError::ConfigError(e.to_string()))?,
+                    .map_err(|e| CudotsError::ConfigError(e.to_string()))?,
                 kind: row
                     .get(1)
-                    .map_err(|e| CunetsError::ConfigError(e.to_string()))?,
+                    .map_err(|e| CudotsError::ConfigError(e.to_string()))?,
                 name: row
                     .get(2)
-                    .map_err(|e| CunetsError::ConfigError(e.to_string()))?,
+                    .map_err(|e| CudotsError::ConfigError(e.to_string()))?,
                 path: row
                     .get(3)
-                    .map_err(|e| CunetsError::ConfigError(e.to_string()))?,
+                    .map_err(|e| CudotsError::ConfigError(e.to_string()))?,
                 start_line: row
                     .get(4)
-                    .map_err(|e| CunetsError::ConfigError(e.to_string()))?,
+                    .map_err(|e| CudotsError::ConfigError(e.to_string()))?,
                 end_line: row
                     .get(5)
-                    .map_err(|e| CunetsError::ConfigError(e.to_string()))?,
+                    .map_err(|e| CudotsError::ConfigError(e.to_string()))?,
                 metadata: row
                     .get(6)
-                    .map_err(|e| CunetsError::ConfigError(e.to_string()))?,
+                    .map_err(|e| CudotsError::ConfigError(e.to_string()))?,
             }))
         } else {
             Ok(None)
         }
     }
 
-    pub fn get_outgoing_edges(&self, source_id: &str) -> Result<Vec<DbEdge>, CunetsError> {
+    pub fn get_outgoing_edges(&self, source_id: &str) -> Result<Vec<DbEdge>, CudotsError> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn
             .prepare(
                 "SELECT source_id, target_id, kind, provenance, confidence
                  FROM edges WHERE source_id = ?1",
             )
-            .map_err(|e| CunetsError::ConfigError(e.to_string()))?;
+            .map_err(|e| CudotsError::ConfigError(e.to_string()))?;
 
         let rows = stmt
             .query_map(params![source_id], |row| {
@@ -310,23 +310,23 @@ impl Storage {
                     confidence: row.get(4)?,
                 })
             })
-            .map_err(|e| CunetsError::ConfigError(e.to_string()))?;
+            .map_err(|e| CudotsError::ConfigError(e.to_string()))?;
 
         let mut out = Vec::new();
         for r in rows {
-            out.push(r.map_err(|e| CunetsError::ConfigError(e.to_string()))?);
+            out.push(r.map_err(|e| CudotsError::ConfigError(e.to_string()))?);
         }
         Ok(out)
     }
 
-    pub fn get_incoming_edges(&self, target_id: &str) -> Result<Vec<DbEdge>, CunetsError> {
+    pub fn get_incoming_edges(&self, target_id: &str) -> Result<Vec<DbEdge>, CudotsError> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn
             .prepare(
                 "SELECT source_id, target_id, kind, provenance, confidence
                  FROM edges WHERE target_id = ?1",
             )
-            .map_err(|e| CunetsError::ConfigError(e.to_string()))?;
+            .map_err(|e| CudotsError::ConfigError(e.to_string()))?;
 
         let rows = stmt
             .query_map(params![target_id], |row| {
@@ -338,23 +338,23 @@ impl Storage {
                     confidence: row.get(4)?,
                 })
             })
-            .map_err(|e| CunetsError::ConfigError(e.to_string()))?;
+            .map_err(|e| CudotsError::ConfigError(e.to_string()))?;
 
         let mut out = Vec::new();
         for r in rows {
-            out.push(r.map_err(|e| CunetsError::ConfigError(e.to_string()))?);
+            out.push(r.map_err(|e| CudotsError::ConfigError(e.to_string()))?);
         }
         Ok(out)
     }
 
-    pub fn get_all_nodes(&self, limit: usize) -> Result<Vec<DbNode>, CunetsError> {
+    pub fn get_all_nodes(&self, limit: usize) -> Result<Vec<DbNode>, CudotsError> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn
             .prepare(
                 "SELECT id, kind, name, path, start_line, end_line, metadata
                  FROM nodes ORDER BY kind, path LIMIT ?1",
             )
-            .map_err(|e| CunetsError::ConfigError(e.to_string()))?;
+            .map_err(|e| CudotsError::ConfigError(e.to_string()))?;
 
         let rows = stmt
             .query_map(params![limit as i64], |row| {
@@ -368,23 +368,23 @@ impl Storage {
                     metadata: row.get(6)?,
                 })
             })
-            .map_err(|e| CunetsError::ConfigError(e.to_string()))?;
+            .map_err(|e| CudotsError::ConfigError(e.to_string()))?;
 
         let mut out = Vec::new();
         for r in rows {
-            out.push(r.map_err(|e| CunetsError::ConfigError(e.to_string()))?);
+            out.push(r.map_err(|e| CudotsError::ConfigError(e.to_string()))?);
         }
         Ok(out)
     }
 
-    pub fn get_all_edges(&self, limit: usize) -> Result<Vec<DbEdge>, CunetsError> {
+    pub fn get_all_edges(&self, limit: usize) -> Result<Vec<DbEdge>, CudotsError> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn
             .prepare(
                 "SELECT source_id, target_id, kind, provenance, confidence
                  FROM edges LIMIT ?1",
             )
-            .map_err(|e| CunetsError::ConfigError(e.to_string()))?;
+            .map_err(|e| CudotsError::ConfigError(e.to_string()))?;
 
         let rows = stmt
             .query_map(params![limit as i64], |row| {
@@ -396,11 +396,11 @@ impl Storage {
                     confidence: row.get(4)?,
                 })
             })
-            .map_err(|e| CunetsError::ConfigError(e.to_string()))?;
+            .map_err(|e| CudotsError::ConfigError(e.to_string()))?;
 
         let mut out = Vec::new();
         for r in rows {
-            out.push(r.map_err(|e| CunetsError::ConfigError(e.to_string()))?);
+            out.push(r.map_err(|e| CudotsError::ConfigError(e.to_string()))?);
         }
         Ok(out)
     }

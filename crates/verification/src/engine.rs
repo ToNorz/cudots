@@ -3,7 +3,7 @@ use crate::sandbox::SandboxRunner;
 use crate::types::{
     CheckResult, CheckStage, CheckStatus, SandboxMode, VerificationLimits, VerificationSuiteResult,
 };
-use cunets_core::errors::CunetsError;
+use cudots_core::errors::CudotsError;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -55,7 +55,7 @@ impl VerificationEngine {
         self.last_suite_result.as_ref()
     }
 
-    pub fn compute_revision_hash(&self) -> Result<String, CunetsError> {
+    pub fn compute_revision_hash(&self) -> Result<String, CudotsError> {
         let mut hasher = Sha256::new();
         let base = &self.workspace_dir;
 
@@ -102,9 +102,9 @@ impl VerificationEngine {
     pub async fn verify_stage_filter(
         &mut self,
         stage_filter: Option<CheckStage>,
-    ) -> Result<VerificationSuiteResult, CunetsError> {
+    ) -> Result<VerificationSuiteResult, CudotsError> {
         if self.is_running.swap(true, Ordering::SeqCst) {
-            return Err(CunetsError::ToolError(
+            return Err(CudotsError::ToolError(
                 "A verification run is already in progress. Duplicate concurrent runs are rejected to protect resources.".to_string(),
             ));
         }
@@ -281,7 +281,7 @@ impl VerificationEngine {
         Ok(suite_result)
     }
 
-    pub async fn verify_all(&mut self) -> Result<VerificationSuiteResult, CunetsError> {
+    pub async fn verify_all(&mut self) -> Result<VerificationSuiteResult, CudotsError> {
         self.verify_stage_filter(None).await
     }
 

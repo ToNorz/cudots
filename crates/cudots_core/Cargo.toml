@@ -1,5 +1,5 @@
 [package]
-name = "cunets_core"
+name = "cudots_core"
 version = "0.1.0"
 edition = "2021"
 

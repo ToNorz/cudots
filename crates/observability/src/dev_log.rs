@@ -173,7 +173,7 @@ impl DevLogger {
     }
 
     fn dev_log_path() -> PathBuf {
-        let current_dir = Path::new(".cunets");
+        let current_dir = Path::new(".cudots");
         let current_path = current_dir.join("dev.log");
         let legacy_path = Path::new(".conets").join("dev.log");
 
@@ -204,7 +204,7 @@ impl DevLogger {
         let compact_json = serde_json::to_string(args).unwrap_or_default();
         let log_msg = format!("turn={} tool={} args={}", turn, tool, compact_json);
         Self::append_log("TOOL_CALL", &log_msg);
-        info!(target: "cunets::dev", turn, tool, %summary, "Executing tool");
+        info!(target: "cudots::dev", turn, tool, %summary, "Executing tool");
         summary
     }
 
@@ -218,7 +218,7 @@ impl DevLogger {
         );
         Self::append_log("TOOL_RESULT", &log_msg);
         info!(
-            target: "cunets::dev",
+            target: "cudots::dev",
             turn, tool, duration_ms, status, %summary,
             "Tool execution complete"
         );
@@ -232,7 +232,7 @@ impl DevLogger {
         );
         Self::append_log("VERIFICATION", &log_msg);
         info!(
-            target: "cunets::dev",
+            target: "cudots::dev",
             turn, status, duration_ms, summary,
             "Verification run"
         );

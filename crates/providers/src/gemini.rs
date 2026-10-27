@@ -3,7 +3,7 @@ use crate::{
     Role, ToolCall, UsageMetrics,
 };
 use async_trait::async_trait;
-use cunets_core::errors::CunetsError;
+use cudots_core::errors::CudotsError;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 
@@ -201,12 +201,12 @@ pub fn build_gemini_request(request: CompletionRequest) -> GeminiRequest {
 pub fn parse_gemini_response(
     mut data: GeminiResponse,
     default_id: &str,
-) -> Result<CompletionResponse, CunetsError> {
+) -> Result<CompletionResponse, CudotsError> {
     let candidate = data
         .candidates
         .as_mut()
         .and_then(|c| c.pop())
-        .ok_or_else(|| CunetsError::ProviderError("No candidate returned".to_string()))?;
+        .ok_or_else(|| CudotsError::ProviderError("No candidate returned".to_string()))?;
 
     let mut content = String::new();
     let mut tool_calls = Vec::new();
@@ -303,7 +303,7 @@ impl Provider for GeminiProvider {
     async fn complete(
         &self,
         request: CompletionRequest,
-    ) -> Result<CompletionResponse, CunetsError> {
+    ) -> Result<CompletionResponse, CudotsError> {
         let clean_model = request
             .model
             .strip_prefix("models/")
@@ -334,7 +334,7 @@ impl Provider for GeminiProvider {
                 .json(&req_body)
                 .send()
                 .await
-                .map_err(|e| CunetsError::ProviderError(e.to_string()))?;
+                .map_err(|e| CudotsError::ProviderError(e.to_string()))?;
 
             let status = res.status();
             if (status == reqwest::StatusCode::TOO_MANY_REQUESTS
@@ -350,7 +350,7 @@ impl Provider for GeminiProvider {
 
             if !status.is_success() {
                 let err_text = res.text().await.unwrap_or_default();
-                return Err(CunetsError::ProviderError(format!(
+                return Err(CudotsError::ProviderError(format!(
                     "API error: {}",
                     err_text
                 )));
@@ -359,19 +359,19 @@ impl Provider for GeminiProvider {
             text = res
                 .text()
                 .await
-                .map_err(|e| CunetsError::ProviderError(e.to_string()))?;
+                .map_err(|e| CudotsError::ProviderError(e.to_string()))?;
             break;
         }
 
         let data: GeminiResponse = serde_json::from_str(&text).map_err(|e| {
-            CunetsError::ProviderError(format!("JSON decode error: {} - Raw: {}", e, text))
+            CudotsError::ProviderError(format!("JSON decode error: {} - Raw: {}", e, text))
         })?;
 
         let id = uuid::Uuid::new_v4().to_string();
         parse_gemini_response(data, &id)
     }
 
-    async fn list_models(&self) -> Result<Vec<ModelInfo>, CunetsError> {
+    async fn list_models(&self) -> Result<Vec<ModelInfo>, CudotsError> {
         let url = if let Some(base) = &self.base_url {
             format!("{}/models?key={}", base, self.api_key)
         } else {
@@ -386,11 +386,11 @@ impl Provider for GeminiProvider {
             .get(&url)
             .send()
             .await
-            .map_err(|e| CunetsError::ProviderError(e.to_string()))?;
+            .map_err(|e| CudotsError::ProviderError(e.to_string()))?;
 
         if !res.status().is_success() {
             let err_text = res.text().await.unwrap_or_default();
-            return Err(CunetsError::ProviderError(format!(
+            return Err(CudotsError::ProviderError(format!(
                 "API error: {}",
                 err_text
             )));
@@ -399,7 +399,7 @@ impl Provider for GeminiProvider {
         let data: GeminiModelListResp = res
             .json()
             .await
-            .map_err(|e| CunetsError::ProviderError(e.to_string()))?;
+            .map_err(|e| CudotsError::ProviderError(e.to_string()))?;
 
         let models = data
             .models

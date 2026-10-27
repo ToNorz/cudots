@@ -1,10 +1,10 @@
-# Cunets — Project Guide for Coding Agents
+# Cudots — Project Guide for Coding Agents
 
 ## What this project is
 
-Cunets is a terminal-native AI coding harness written in Rust. It connects a user to an LLM provider, gives the model a controlled set of tools for understanding and changing a codebase, supplies relevant project context, and reports what happened. The goal is to build a transparent, dependable coding agent whose important behavior is implemented and maintained in this repository.
+Cudots is a terminal-native AI coding harness written in Rust. It connects a user to an LLM provider, gives the model a controlled set of tools for understanding and changing a codebase, supplies relevant project context, and reports what happened. The goal is to build a transparent, dependable coding agent whose important behavior is implemented and maintained in this repository.
 
-Cunets is not intended to be a thin wrapper around an agent framework. The agent loop, tool registry and execution flow, context retrieval, project graph, safety policy, verification workflow, and session behavior belong to Cunets.
+Cudots is not intended to be a thin wrapper around an agent framework. The agent loop, tool registry and execution flow, context retrieval, project graph, safety policy, verification workflow, and session behavior belong to Cudots.
 
 ## Core engineering principle: own the logic
 
@@ -17,16 +17,16 @@ Do not rely on third-party AI or agent frameworks for application logic. In part
 - permission decisions, command policy, or workspace boundaries;
 - verification, repair limits, or completion decisions.
 
-Implement these behaviors in the appropriate Cunets crate, behind clear local Rust types and interfaces. A dependency may provide a low-level mechanism; Cunets must own the policy and behavior built on top of it.
+Implement these behaviors in the appropriate Cudots crate, behind clear local Rust types and interfaces. A dependency may provide a low-level mechanism; Cudots must own the policy and behavior built on top of it.
 
-Third-party libraries are appropriate for general-purpose infrastructure such as async execution, HTTP/WebSocket protocol handling, serialization, SQLite, terminal rendering/input, syntax parsing, and cryptography. Before adding a dependency, ask: “Is this a focused mechanism, or does it take ownership of a core Cunets decision?” Prefer the former. Avoid bringing in a large framework when a small library or a focused in-repo implementation is sufficient.
+Third-party libraries are appropriate for general-purpose infrastructure such as async execution, HTTP/WebSocket protocol handling, serialization, SQLite, terminal rendering/input, syntax parsing, and cryptography. Before adding a dependency, ask: “Is this a focused mechanism, or does it take ownership of a core Cudots decision?” Prefer the former. Avoid bringing in a large framework when a small library or a focused in-repo implementation is sufficient.
 
-Provider SDKs may be used only when they do not hide or dictate agent behavior. Keep provider-specific request/response translation in `crates/providers` and expose it through Cunets’ own provider contract.
+Provider SDKs may be used only when they do not hide or dictate agent behavior. Keep provider-specific request/response translation in `crates/providers` and expose it through Cudots’ own provider contract.
 
 ## Workspace map
 
-- `crates/cli`: `cunets` command-line entry point and one-shot/interactive startup.
-- `crates/cunets_core`: shared configuration and error types.
+- `crates/cli`: `cudots` command-line entry point and one-shot/interactive startup.
+- `crates/cudots_core`: shared configuration and error types.
 - `crates/providers`: provider adapters and shared completion/tool-call types.
 - `crates/agent`: model/tool orchestration, conversation loop, progress tracking, and completion reporting.
 - `crates/tools`: tool definitions, dispatchable operations, and execution context.
@@ -44,8 +44,8 @@ Typical request flow:
 
 1. The CLI or TUI accepts a user task and resolves a configured provider/model.
 2. The indexer and context pipeline make relevant project information available.
-3. The agent sends a completion request using Cunets’ provider interface.
-4. The agent validates and dispatches returned tool calls through Cunets’ tools and safety layers.
+3. The agent sends a completion request using Cudots’ provider interface.
+4. The agent validates and dispatches returned tool calls through Cudots’ tools and safety layers.
 5. Tool results return to the model; verification may run after code changes.
 6. The session reports the result and relevant usage/verification status.
 

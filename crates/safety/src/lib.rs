@@ -1,4 +1,4 @@
-use cunets_core::errors::CunetsError;
+use cudots_core::errors::CudotsError;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
@@ -18,7 +18,7 @@ impl WorkspaceGuard {
     pub fn new<P: AsRef<Path>>(
         workspace_root: P,
         permission_level: PermissionLevel,
-    ) -> Result<Self, CunetsError> {
+    ) -> Result<Self, CudotsError> {
         let canonical_root = fs::canonicalize(&workspace_root).unwrap_or_else(|_| {
             let p = workspace_root.as_ref();
             if p.is_absolute() {
@@ -44,13 +44,13 @@ impl WorkspaceGuard {
         self.permission_level
     }
 
-    pub fn validate_path<P: AsRef<Path>>(&self, target_path: P) -> Result<PathBuf, CunetsError> {
+    pub fn validate_path<P: AsRef<Path>>(&self, target_path: P) -> Result<PathBuf, CudotsError> {
         let target = target_path.as_ref();
 
         // 1. Detect path traversal components
         for comp in target.components() {
             if comp == Component::ParentDir {
-                return Err(CunetsError::ToolError(format!(
+                return Err(CudotsError::ToolError(format!(
                     "Security violation: path traversal ('..') is strictly prohibited: {}",
                     target.display()
                 )));
@@ -67,7 +67,7 @@ impl WorkspaceGuard {
         // 3. If file exists, check canonical path
         if resolved.exists() {
             let canonical = fs::canonicalize(&resolved).map_err(|e| {
-                CunetsError::ToolError(format!(
+                CudotsError::ToolError(format!(
                     "Failed to canonicalize path {}: {}",
                     resolved.display(),
                     e
@@ -75,7 +75,7 @@ impl WorkspaceGuard {
             })?;
 
             if !canonical.starts_with(&self.workspace_root) {
-                return Err(CunetsError::ToolError(format!(
+                return Err(CudotsError::ToolError(format!(
                     "Security violation: resolved path {} escapes workspace boundary {}",
                     canonical.display(),
                     self.workspace_root.display()
@@ -88,14 +88,14 @@ impl WorkspaceGuard {
             if let Some(parent) = resolved.parent() {
                 if parent.exists() {
                     let canonical_parent = fs::canonicalize(parent).map_err(|e| {
-                        CunetsError::ToolError(format!(
+                        CudotsError::ToolError(format!(
                             "Failed to canonicalize parent {}: {}",
                             parent.display(),
                             e
                         ))
                     })?;
                     if !canonical_parent.starts_with(&self.workspace_root) {
-                        return Err(CunetsError::ToolError(format!(
+                        return Err(CudotsError::ToolError(format!(
                             "Security violation: target directory {} escapes workspace boundary",
                             canonical_parent.display()
                         )));
@@ -106,9 +106,9 @@ impl WorkspaceGuard {
         }
     }
 
-    pub fn check_write_permission(&self, op_name: &str) -> Result<(), CunetsError> {
+    pub fn check_write_permission(&self, op_name: &str) -> Result<(), CudotsError> {
         match self.permission_level {
-            PermissionLevel::ReadOnly => Err(CunetsError::ToolError(format!(
+            PermissionLevel::ReadOnly => Err(CudotsError::ToolError(format!(
                 "Permission denied: operation '{}' requires write permissions, but harness is in ReadOnly mode",
                 op_name
             ))),
