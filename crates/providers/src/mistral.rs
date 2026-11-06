@@ -64,7 +64,8 @@ impl Provider for MistralProvider {
             .messages
             .iter()
             .any(|message| matches!(message.role, crate::Role::Tool));
-        let require_initial_tool = initial_turn && requires_initial_tool_call(&request.messages);
+        let require_initial_tool = request.tool_choice == crate::ToolChoice::Required
+            || (initial_turn && requires_initial_tool_call(&request.messages));
         let messages = convert_messages_to_chat_messages(request.messages);
         let tools = if request.tools.is_empty() {
             None
@@ -193,6 +194,9 @@ fn requires_initial_tool_call(messages: &[crate::Message]) -> bool {
         "codebase",
         "project",
         "repository",
+        "git",
+        "commit",
+        "push",
     ]
     .iter()
     .any(|keyword| prompt.contains(keyword))
@@ -221,6 +225,11 @@ mod tests {
             "Inspect the project and fix the failing test"
         )));
         assert!(!requires_initial_tool_call(&user_prompt("What is Rust?")));
-        assert!(!requires_initial_tool_call(&user_prompt("Hello, how are you?")));
+        assert!(!requires_initial_tool_call(&user_prompt(
+            "Hello, how are you?"
+        )));
+        assert!(requires_initial_tool_call(&user_prompt(
+            "push my local changes to git with message fixed prompt ui"
+        )));
     }
 }

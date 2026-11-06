@@ -42,6 +42,20 @@ pub struct GeminiRequest {
     pub tools: Option<Vec<Tool>>,
     #[serde(skip_serializing_if = "Option::is_none", rename = "generationConfig")]
     pub generation_config: Option<GenerationConfig>,
+    /// Forces a real function call when the turn must execute a tool.
+    #[serde(skip_serializing_if = "Option::is_none", rename = "toolConfig")]
+    pub tool_config: Option<GeminiToolConfig>,
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq)]
+pub struct GeminiToolConfig {
+    #[serde(rename = "functionCallingConfig")]
+    pub function_calling_config: GeminiFunctionCallingConfig,
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq)]
+pub struct GeminiFunctionCallingConfig {
+    pub mode: String,
 }
 
 #[derive(Serialize, Deserialize, Debug, PartialEq)]
@@ -87,7 +101,10 @@ pub struct Tool {
 pub struct FunctionDeclaration {
     pub name: String,
     pub description: String,
-    pub parameters: serde_json::Value,
+    /// Gemini Schema object. Omitted when the tool takes no arguments.
+    /// Empty `properties` objects make Gemini return MALFORMED_FUNCTION_CALL.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parameters: Option<serde_json::Value>,
 }
 
 #[derive(Serialize, Deserialize, Debug, PartialEq)]
@@ -107,6 +124,10 @@ pub struct Candidate {
     pub content: Content,
     #[serde(rename = "finishReason")]
     pub finish_reason: Option<String>,
+    /// Present when finishReason is MALFORMED_FUNCTION_CALL. Holds the call text
+    /// Gemini refused to parse.
+    #[serde(default, rename = "finishMessage")]
+    pub finish_message: Option<String>,
 }
 
 #[derive(Deserialize, Debug)]
@@ -116,7 +137,76 @@ pub struct UsageMetadata {
     pub candidates_token_count: Option<u32>,
 }
 
+/// Convert a JSON Schema tool definition into a Gemini Schema object.
+///
+/// Gemini's REST schema `type` is an enum (`OBJECT`, `STRING`, `INTEGER`, …).
+/// Sending JSON Schema's lowercase `object` / `string` makes Gemini 3 accept
+/// the request and then finish with `MALFORMED_FUNCTION_CALL`. Tools with no
+/// fields omit `parameters` entirely; an empty `properties` map is the same failure.
+pub fn to_gemini_parameters(schema: &serde_json::Value) -> Option<serde_json::Value> {
+    let obj = schema.as_object()?;
+    if let Some(props) = obj.get("properties") {
+        if props.as_object().is_some_and(|props| props.is_empty()) {
+            return None;
+        }
+    }
+    Some(rewrite_gemini_schema(schema))
+}
+
+fn rewrite_gemini_schema(value: &serde_json::Value) -> serde_json::Value {
+    match value {
+        serde_json::Value::Object(map) => {
+            let mut out = serde_json::Map::new();
+            for (key, child) in map {
+                if matches!(
+                    key.as_str(),
+                    "additionalProperties"
+                        | "$schema"
+                        | "$ref"
+                        | "$defs"
+                        | "default"
+                        | "examples"
+                        | "example"
+                        | "anyOf"
+                        | "oneOf"
+                        | "allOf"
+                ) {
+                    continue;
+                }
+                if key == "type" {
+                    if let Some(type_name) = child.as_str() {
+                        out.insert(
+                            key.clone(),
+                            serde_json::Value::String(gemini_schema_type(type_name)),
+                        );
+                        continue;
+                    }
+                }
+                out.insert(key.clone(), rewrite_gemini_schema(child));
+            }
+            serde_json::Value::Object(out)
+        }
+        serde_json::Value::Array(items) => {
+            serde_json::Value::Array(items.iter().map(rewrite_gemini_schema).collect())
+        }
+        other => other.clone(),
+    }
+}
+
+fn gemini_schema_type(type_name: &str) -> String {
+    match type_name.to_ascii_lowercase().as_str() {
+        "object" => "OBJECT".to_string(),
+        "string" => "STRING".to_string(),
+        "integer" => "INTEGER".to_string(),
+        "number" => "NUMBER".to_string(),
+        "boolean" => "BOOLEAN".to_string(),
+        "array" => "ARRAY".to_string(),
+        other => other.to_ascii_uppercase(),
+    }
+}
+
 pub fn build_gemini_request(request: CompletionRequest) -> GeminiRequest {
+    let require_tool = request.tool_choice == crate::ToolChoice::Required;
     let mut contents = Vec::new();
     for msg in request.messages {
         let role = match msg.role {
@@ -181,12 +271,22 @@ pub fn build_gemini_request(request: CompletionRequest) -> GeminiRequest {
             .map(|t| FunctionDeclaration {
                 name: t.name,
                 description: t.description,
-                parameters: t.parameters,
+                parameters: to_gemini_parameters(&t.parameters),
             })
             .collect();
         Some(vec![Tool {
             function_declarations: declarations,
         }])
+    };
+
+    let tool_config = if require_tool && tools.is_some() {
+        Some(GeminiToolConfig {
+            function_calling_config: GeminiFunctionCallingConfig {
+                mode: "ANY".to_string(),
+            },
+        })
+    } else {
+        None
     };
 
     GeminiRequest {
@@ -195,6 +295,7 @@ pub fn build_gemini_request(request: CompletionRequest) -> GeminiRequest {
         generation_config: Some(GenerationConfig {
             temperature: request.temperature,
         }),
+        tool_config,
     }
 }
 
@@ -235,6 +336,24 @@ pub fn parse_gemini_response(
             } else {
                 FinishReason::ToolCalls
             }
+        }
+        Some("MALFORMED_FUNCTION_CALL") if tool_calls.is_empty() => {
+            let mut msg = "Gemini returned a malformed function call.".to_string();
+            if let Some(detail) = candidate
+                .finish_message
+                .as_deref()
+                .map(str::trim)
+                .filter(|detail| !detail.is_empty())
+            {
+                msg.push(' ');
+                msg.push_str(detail);
+            }
+            let text = content.trim();
+            if !text.is_empty() {
+                msg.push(' ');
+                msg.push_str(text);
+            }
+            FinishReason::Error(msg)
         }
         Some(_) if !tool_calls.is_empty() => FinishReason::ToolCalls,
         Some(other) => FinishReason::Error(other.to_string()),
@@ -430,7 +549,7 @@ impl Provider for GeminiProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Message;
+    use crate::{CompletionRequest, FinishReason, Message, Role};
 
     #[test]
     fn test_build_gemini_request() {
@@ -444,6 +563,7 @@ mod tests {
             }],
             tools: vec![],
             temperature: Some(0.7),
+            tool_choice: crate::ToolChoice::Auto,
         };
 
         let gemini_req = build_gemini_request(req);
@@ -455,5 +575,86 @@ mod tests {
         );
         assert!(gemini_req.tools.is_none());
         assert_eq!(gemini_req.generation_config.unwrap().temperature, Some(0.7));
+    }
+
+    #[test]
+    fn gemini_tool_schema_uses_schema_types_and_drops_empty_parameters() {
+        let req = CompletionRequest {
+            model: "gemini-3.1-flash-lite".to_string(),
+            messages: vec![Message {
+                role: Role::User,
+                content: "commit and push".to_string(),
+                tool_calls: None,
+                tool_results: None,
+            }],
+            tools: vec![
+                crate::ToolDefinition {
+                    name: "git_commit".to_string(),
+                    description: "Stage and commit".to_string(),
+                    parameters: serde_json::json!({
+                        "type": "object",
+                        "properties": {
+                            "message": { "type": "string", "description": "Commit message" },
+                            "files": {
+                                "type": "array",
+                                "items": { "type": "string" }
+                            },
+                            "auto_stage": { "type": "boolean" },
+                            "timeout_secs": { "type": "integer" }
+                        },
+                        "required": ["message"],
+                        "additionalProperties": false
+                    }),
+                },
+                crate::ToolDefinition {
+                    name: "inspect_git_status".to_string(),
+                    description: "Show git status".to_string(),
+                    parameters: serde_json::json!({ "type": "object", "properties": {} }),
+                },
+            ],
+            temperature: None,
+            tool_choice: crate::ToolChoice::Required,
+        };
+
+        let built = build_gemini_request(req);
+        let decls = &built.tools.as_ref().unwrap()[0].function_declarations;
+        let params = decls[0].parameters.as_ref().unwrap();
+        assert_eq!(params["type"], "OBJECT");
+        assert_eq!(params["properties"]["message"]["type"], "STRING");
+        assert_eq!(params["properties"]["files"]["type"], "ARRAY");
+        assert_eq!(params["properties"]["files"]["items"]["type"], "STRING");
+        assert_eq!(params["properties"]["auto_stage"]["type"], "BOOLEAN");
+        assert_eq!(params["properties"]["timeout_secs"]["type"], "INTEGER");
+        assert_eq!(params["required"][0], "message");
+        assert!(params.get("additionalProperties").is_none());
+        assert!(decls[1].parameters.is_none());
+
+        let json = serde_json::to_value(&built).unwrap();
+        assert!(json["tools"][0]["function_declarations"][1]
+            .get("parameters")
+            .is_none());
+        assert_eq!(json["toolConfig"]["functionCallingConfig"]["mode"], "ANY");
+    }
+
+    #[test]
+    fn malformed_function_call_includes_the_finish_message() {
+        let json_fixture = r#"{
+            "candidates": [
+                {
+                    "content": { "role": "model", "parts": [] },
+                    "finishReason": "MALFORMED_FUNCTION_CALL",
+                    "finishMessage": "Malformed function call: default_api:git_commit{msg:fixed}"
+                }
+            ]
+        }"#;
+        let resp_data: GeminiResponse = serde_json::from_str(json_fixture).unwrap();
+        let parsed = parse_gemini_response(resp_data, "test-id").unwrap();
+        match parsed.finish_reason {
+            FinishReason::Error(msg) => {
+                assert!(msg.contains("malformed function call"));
+                assert!(msg.contains("git_commit"));
+            }
+            other => panic!("expected error, got {other:?}"),
+        }
     }
 }

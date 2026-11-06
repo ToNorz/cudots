@@ -510,7 +510,7 @@ impl Tool for BashTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: self.name().to_string(),
-            description: "Run raw bash/shell commands in the workspace terminal (e.g. git commands, cargo commands, tests, linters)".to_string(),
+            description: "Run one shell command in the workspace. Call this tool by the name bash. Parameter name is command (cmd is also accepted). Use it for git push and any shell command that is not a local commit.".to_string(),
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {
@@ -628,7 +628,7 @@ impl Tool for GitCommitTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: self.name().to_string(),
-            description: "Commit working tree changes using git with a descriptive commit message"
+            description: "Stage and create a local git commit. Call this tool by the name git_commit. Parameter name is message (msg is also accepted). This does not push. After it succeeds, push with execute_command or bash, command \"git push\"."
                 .to_string(),
             parameters: serde_json::json!({
                 "type": "object",
@@ -740,7 +740,7 @@ impl Tool for ExecuteCommandTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: self.name().to_string(),
-            description: "Execute raw shell/terminal commands in the workspace (e.g. git commands, cargo commands, linters)".to_string(),
+            description: "Run one shell command in the workspace. Call this tool by the name execute_command (run_command is accepted as an alias). Parameter name is command (cmd is also accepted). Use it for git push and any shell command that is not a local commit.".to_string(),
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {

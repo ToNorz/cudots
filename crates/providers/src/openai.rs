@@ -312,7 +312,10 @@ impl Provider for OpenAIProvider {
             (request.temperature, self.max_tokens, None)
         };
 
-        let tool_choice = tools.as_ref().map(|_| "auto".to_string());
+        let tool_choice = tools.as_ref().map(|_| match request.tool_choice {
+            crate::ToolChoice::Required => "required".to_string(),
+            crate::ToolChoice::Auto => "auto".to_string(),
+        });
         let chat_req = ChatRequest {
             model: request.model.clone(),
             messages: chat_messages,

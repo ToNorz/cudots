@@ -66,12 +66,23 @@ pub struct ToolDefinition {
     pub parameters: serde_json::Value, // JSON schema
 }
 
+/// Whether the model may answer in prose or must emit a tool call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ToolChoice {
+    /// The model may answer or call a tool.
+    #[default]
+    Auto,
+    /// The model must call one of the provided tools.
+    Required,
+}
+
 #[derive(Debug, Clone)]
 pub struct CompletionRequest {
     pub model: String,
     pub messages: Vec<Message>,
     pub tools: Vec<ToolDefinition>,
     pub temperature: Option<f32>,
+    pub tool_choice: ToolChoice,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

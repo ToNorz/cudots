@@ -21,7 +21,7 @@ Cudots is designed as a Cargo workspace with the following crates to ensure modu
 
 ## 3. Data Flow
 1. **User Request**: The CLI captures the task and initializes an agent session.
-2. **Context Retrieval**: The agent retrieves project state and executes initial graph-based or lexical lookups (via `context` and `indexer`).
+2. **Context Retrieval**: For a workspace task, the agent retrieves project state and executes initial graph-based or lexical lookups (via `context` and `indexer`). Greetings, general questions, and short confirmations skip that search. General questions are answered directly, with no project snippets and no tools. Git commands such as commit and push keep the tools and skip the code search.
 3. **Model Interaction**: The agent submits the prompt and retrieved context to a provider adapter (via `providers`).
 4. **Tool Execution**: The provider responds with structured tool calls. The agent validates these (via `safety`) and routes them to `tools`.
 5. **Mutation & Verification**: Modifications trigger targeted verification (via `verification`).

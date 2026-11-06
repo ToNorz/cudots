@@ -19,7 +19,7 @@ use providers::{
 use ratatui::{
     backend::CrosstermBackend,
     layout::{Constraint, Direction, Layout, Rect},
-    style::{Modifier, Style},
+    style::{Color, Modifier, Style},
     text::{Line, Span},
     widgets::{
         Block, BorderType, Borders, Clear, Paragraph, Scrollbar, ScrollbarOrientation,
@@ -45,8 +45,12 @@ use tools::{default_tools, Tool, ToolContext};
 use crate::markdown::MarkdownRenderer;
 use crate::theme::{Theme, ThemeId};
 
-// Clean braille spinner frames (geometric characters, no emojis)
-const SPINNER_FRAMES: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+/// Block heights for the activity meter. One cell wide in typical terminal fonts.
+const BAR_LEVELS: &[char] = &['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+const SHIMMER_PERIOD_MS: u128 = 1_400;
+/// Reveal at least this often so the caret steps instead of jumping in slabs.
+const REVEAL_MIN_INTERVAL_MS: u128 = 16;
+const WORD_SNAP_CHARS: usize = 4;
 
 fn configured_key(key: &Option<String>) -> Option<&str> {
     key.as_deref().filter(|value| !value.trim().is_empty())
@@ -288,7 +292,7 @@ pub struct ChatEntry {
 struct StreamingState {
     full_content: String,
     displayed_chars: usize,
-    chunk_size: usize,
+    reveal_clock: Instant,
     timestamp: String,
     tokens: u32,
     cost: f64,
@@ -334,8 +338,8 @@ pub struct ReplSession {
     is_paused: Arc<AtomicBool>,
     scroll_offset: usize,
     auto_scroll: bool,
-    spinner_idx: usize,
-    last_tick: Instant,
+    /// When the current busy status started. Drives shimmer, pulse, and elapsed time.
+    status_since: Instant,
     show_model_picker: bool,
     model_picker_index: usize,
     show_theme_picker: bool,
@@ -386,21 +390,21 @@ impl ReplSession {
             model: model.clone(),
         }));
 
-        let system_prompt = "You are a coding assistant.\n\
+        let system_prompt = "You are a coding assistant working in a local workspace.\n\
             PRIMARY DIRECTIVES:\n\
-            - CONVERSATIONAL GREETINGS & PLEASANTRIES: For simple greetings (e.g., 'hey', 'hello', 'hi'), casual chat, or general questions about what you are, respond DIRECTLY and CONCISELY in a single turn without calling any tools.\n\
-            - TOOL USAGE: Invoke tools ONLY when the user explicitly or implicitly requests navigating, inspecting, analyzing, building, testing, or modifying code.\n\
+            - GENERAL QUESTIONS: If the user greets you, makes small talk, or asks a general question (concepts, definitions, how something works in general, your capabilities, or anything that does not ask about this workspace), answer that question directly in one turn. Do not search the repository, mention project files, or reframe the question as a coding task.\n\
+            - TOOL USAGE: Use tools only when the user asks about this repository, a file, a symbol, a git action, or a change here, or when they confirm a pending workspace action. Call tools by the exact names in the tool definitions. Do not run exploratory file searches for a general question. Never claim that git or the shell is unavailable when git_commit, execute_command, or bash is provided.\n\
             - CAPABILITY: You can build and modify web applications in the workspace. For website requests, inspect the workspace first, then use `create_file`/`edit_file`/`apply_patch` and verification tools as needed. Never claim that you cannot build a web application merely because the request is broad.\n\
-            - CODING WORKFLOW:\n\
+            - CODING WORKFLOW (workspace tasks only):\n\
               1. When asked to index, analyze, or build the codebase graph, use the `index_workspace` tool directly.\n\
               2. Locate and inspect code using codebase graph tools and `read_file`.\n\
               3. Make precise, surgical modifications using the available file editing tools.\n\
               4. Verify modifications with the build and test tools, and inspect changes using the diff and status tools.\n\
               5. Analyze dependencies and impact using the impact analysis tool.\n\
-              6. When committing changes with git, use the git commit tool with a clear, conventional commit message.\n\
-              7. Use the command execution tool to run raw terminal commands in the workspace when needed.\n\
+              6. When committing changes, call `git_commit` with the parameter `message`. That tool stages and commits. It does not push.\n\
+              7. When pushing or running any other shell command, call `execute_command` or `bash` with the parameter `command`, for example `git push`. Do not invent tool names such as `run_command` when you can call `execute_command`.\n\
             - MULTI-TURN CONTEXT: Remember conversational context across turns (e.g. if you asked for confirmation and the user replied 'yes', execute the pending action immediately).\n\
-            - CLEAN RESPONSES: Never mention co-authored, coauthor, trailer, or commit trailers in your answers or descriptions. Keep explanations clean, concise, and focused strictly on the code changes.\n\
+            - CLEAN RESPONSES: Never mention co-authored, coauthor, trailer, or commit trailers in your answers or descriptions. Keep explanations clean, concise, and focused on what the user asked.\n\
             - MINIMAL EXECUTION: Execute only the minimal required tools to fulfill the user's intent. Do NOT run exploratory file searches when not requested.".to_string();
 
         let mut messages = Vec::new();
@@ -470,8 +474,7 @@ impl ReplSession {
             is_paused: Arc::new(AtomicBool::new(false)),
             scroll_offset: 0,
             auto_scroll: true,
-            spinner_idx: 0,
-            last_tick: Instant::now(),
+            status_since: Instant::now(),
             show_model_picker: false,
             model_picker_index,
             show_theme_picker: false,
@@ -528,9 +531,10 @@ impl ReplSession {
                 };
 
                 let start_time = Instant::now();
-                let is_greeting = ContextPipeline::is_greeting(&prompt);
+                let turn_kind = ContextPipeline::classify_turn(&prompt);
 
-                // Context Engine retrieval
+                // Context is preloaded only for workspace tasks. General questions
+                // stay as the user wrote them, with no project snippets attached.
                 let context_pipeline = ContextPipeline::new(worker_graph.clone(), ".".to_string());
                 let assembled = match context_pipeline.retrieve(&prompt, 3000) {
                     Ok(ctx) => ctx,
@@ -555,17 +559,22 @@ impl ReplSession {
                     tool_results: None,
                 });
 
-                let active_tools = if is_greeting {
-                    Vec::new()
-                } else {
+                let active_tools = if turn_kind.enables_tools() {
                     worker_tools.clone()
+                } else {
+                    Vec::new()
                 };
 
                 let event_tx_clone = event_tx.clone();
                 let paused_for_hook = worker_paused.clone();
 
+                let require_tool = matches!(
+                    turn_kind,
+                    context::TurnKind::Command | context::TurnKind::Continuation
+                );
                 let agent =
                     agent::Agent::new(worker_provider.clone(), active_tools, worker_model.clone())
+                        .with_require_tool(require_tool)
                         .with_progress_hook(Arc::new(move |msg: &str| {
                             let clean = msg
                                 .strip_prefix("[tool] ")
@@ -641,7 +650,7 @@ impl ReplSession {
             while let Ok(evt) = event_rx.try_recv() {
                 match evt {
                     UiEvent::ToolStart { name, args } => {
-                        self.agent_status = AgentStatus::ExecutingTool(name.clone());
+                        self.set_agent_status(AgentStatus::ExecutingTool(name.clone()));
                         self.chat_entries.push(ChatEntry {
                             entry_type: EntryType::ToolCall { name, args },
                             content: String::new(),
@@ -663,19 +672,19 @@ impl ReplSession {
                         self.streaming_response = Some(StreamingState {
                             full_content: content,
                             displayed_chars: 0,
-                            chunk_size: 16,
+                            reveal_clock: Instant::now(),
                             timestamp: current_timestamp(),
                             tokens,
                             cost,
                             duration_ms,
                         });
-                        self.agent_status = AgentStatus::Writing;
+                        self.set_agent_status(AgentStatus::Writing);
                         if self.auto_scroll {
                             self.scroll_to_bottom();
                         }
                     }
                     UiEvent::Error(err_msg) => {
-                        self.agent_status = AgentStatus::Idle;
+                        self.set_agent_status(AgentStatus::Idle);
                         self.chat_entries.push(ChatEntry {
                             entry_type: EntryType::Error,
                             content: format!("Error: {}", err_msg),
@@ -688,19 +697,17 @@ impl ReplSession {
                 }
             }
 
-            // Progress Streaming Response (Loading animation)
+            // Reveal a finished reply as a short typing pass.
             if let Some(ref mut stream) = self.streaming_response {
-                let mut target = stream.displayed_chars + stream.chunk_size;
-                if target >= stream.full_content.len() {
-                    target = stream.full_content.len();
-                } else {
-                    while target < stream.full_content.len()
-                        && !stream.full_content.is_char_boundary(target)
-                    {
-                        target += 1;
-                    }
+                let elapsed = stream.reveal_clock.elapsed().as_millis();
+                if elapsed >= REVEAL_MIN_INTERVAL_MS
+                    && stream.displayed_chars < stream.full_content.len()
+                {
+                    let next =
+                        advance_displayed(&stream.full_content, stream.displayed_chars, elapsed);
+                    stream.displayed_chars = next;
+                    stream.reveal_clock = Instant::now();
                 }
-                stream.displayed_chars = target;
 
                 if stream.displayed_chars >= stream.full_content.len() {
                     let content = std::mem::take(&mut stream.full_content);
@@ -722,6 +729,7 @@ impl ReplSession {
                     });
 
                     self.streaming_response = None;
+                    self.status_since = Instant::now();
                     self.agent_status = if self.is_paused.load(Ordering::SeqCst) {
                         AgentStatus::Paused
                     } else {
@@ -736,6 +744,7 @@ impl ReplSession {
                                 content: next_prompt.clone(),
                                 timestamp: current_timestamp(),
                             });
+                            self.status_since = Instant::now();
                             self.agent_status = AgentStatus::Reasoning;
                             let _ = prompt_tx.send(next_prompt);
                         }
@@ -745,12 +754,6 @@ impl ReplSession {
                 if self.auto_scroll {
                     self.scroll_to_bottom();
                 }
-            }
-
-            // Spinner Animation Tick (slowed down for visibility)
-            if self.last_tick.elapsed() >= Duration::from_millis(150) {
-                self.spinner_idx = (self.spinner_idx + 1) % SPINNER_FRAMES.len();
-                self.last_tick = Instant::now();
             }
 
             // Render Frame
@@ -1679,6 +1682,17 @@ impl ReplSession {
         });
     }
 
+    fn set_agent_status(&mut self, status: AgentStatus) {
+        let restart = match (&self.agent_status, &status) {
+            (AgentStatus::ExecutingTool(prev), AgentStatus::ExecutingTool(next)) => prev != next,
+            (prev, next) => std::mem::discriminant(prev) != std::mem::discriminant(next),
+        };
+        if restart {
+            self.status_since = Instant::now();
+        }
+        self.agent_status = status;
+    }
+
     fn toggle_pause(&mut self, prompt_tx: &tokio::sync::mpsc::UnboundedSender<String>) {
         let current = self.is_paused.load(Ordering::SeqCst);
         let new_state = !current;
@@ -1704,7 +1718,7 @@ impl ReplSession {
                         content: next_prompt.clone(),
                         timestamp: current_timestamp(),
                     });
-                    self.agent_status = AgentStatus::Reasoning;
+                    self.set_agent_status(AgentStatus::Reasoning);
                     let _ = prompt_tx.send(next_prompt);
                 }
             }
@@ -1751,7 +1765,7 @@ impl ReplSession {
                 content: prompt.clone(),
                 timestamp: current_timestamp(),
             });
-            self.agent_status = AgentStatus::Reasoning;
+            self.set_agent_status(AgentStatus::Reasoning);
             let _ = prompt_tx.send(prompt);
         }
 
@@ -2517,15 +2531,15 @@ impl ReplSession {
         let summary = self.tracker.summary();
         let total_toks = summary.prompt_tokens + summary.completion_tokens;
 
-        let (status_label, status_color) = if is_paused {
-            ("paused", Theme::warning())
+        let (status_label, status_color, shimmer) = if is_paused {
+            ("paused", Theme::warning(), false)
         } else {
             match &self.agent_status {
-                AgentStatus::Idle => ("ready", Theme::text_dim()),
-                AgentStatus::Reasoning => ("thinking", Theme::primary()),
-                AgentStatus::Writing => ("writing", Theme::primary_light()),
-                AgentStatus::ExecutingTool(_) => ("running", Theme::info()),
-                AgentStatus::Paused => ("paused", Theme::warning()),
+                AgentStatus::Idle => ("ready", Theme::text_dim(), false),
+                AgentStatus::Reasoning => ("thinking", Theme::primary(), true),
+                AgentStatus::Writing => ("writing", Theme::primary_light(), true),
+                AgentStatus::ExecutingTool(_) => ("running", Theme::info(), true),
+                AgentStatus::Paused => ("paused", Theme::warning(), false),
             }
         };
 
@@ -2535,7 +2549,7 @@ impl ReplSession {
             String::new()
         };
 
-        let line = Line::from(vec![
+        let mut header_spans = vec![
             Span::styled(" ", Style::default().bg(Theme::panel_bg())),
             Span::styled(
                 format!("{}  {}", self.provider_name, self.model),
@@ -2543,26 +2557,40 @@ impl ReplSession {
                     .fg(Theme::text_muted())
                     .bg(Theme::panel_bg()),
             ),
-            Span::styled(
-                format!("  {status_label}"),
+            Span::styled("  ", Style::default().bg(Theme::panel_bg())),
+        ];
+        if shimmer {
+            header_spans.extend(shimmer_spans(
+                status_label,
+                self.status_since.elapsed().as_millis(),
+                Theme::text_dim(),
+                status_color,
+                Some(Theme::panel_bg()),
+                true,
+            ));
+        } else {
+            header_spans.push(Span::styled(
+                status_label,
                 Style::default()
                     .fg(status_color)
                     .bg(Theme::panel_bg())
                     .add_modifier(Modifier::BOLD),
+            ));
+        }
+        header_spans.push(Span::styled(
+            queue_badge,
+            Style::default().fg(Theme::warning()).bg(Theme::panel_bg()),
+        ));
+        header_spans.push(Span::styled(
+            format!(
+                "  {}k  ${:.4}",
+                total_toks / 1000,
+                summary.estimated_cost_usd
             ),
-            Span::styled(
-                queue_badge,
-                Style::default().fg(Theme::warning()).bg(Theme::panel_bg()),
-            ),
-            Span::styled(
-                format!(
-                    "  {}k  ${:.4}",
-                    total_toks / 1000,
-                    summary.estimated_cost_usd
-                ),
-                Style::default().fg(Theme::text_dim()).bg(Theme::panel_bg()),
-            ),
-        ]);
+            Style::default().fg(Theme::text_dim()).bg(Theme::panel_bg()),
+        ));
+
+        let line = Line::from(header_spans);
 
         let paragraph = Paragraph::new(line).style(Style::default().bg(Theme::panel_bg()));
         frame.render_widget(paragraph, area);
@@ -2645,48 +2673,33 @@ impl ReplSession {
 
         // 2. Active Animations in Conversation Viewport
         if let Some(ref stream) = self.streaming_response {
-            // WRITING ANIMATION: Progressively streamed markdown with writing cursor
-            let current_slice = &stream.full_content[..stream.displayed_chars];
+            let end = snap_to_char_boundary(&stream.full_content, stream.displayed_chars);
+            let current_slice = &stream.full_content[..end];
             let mut md_lines = MarkdownRenderer::render(current_slice);
+            let caret = writing_caret(self.status_since.elapsed().as_millis());
 
-            // Append blinking cursor `|` to last line
             if let Some(last) = md_lines.last_mut() {
-                last.spans.push(Span::styled(
-                    " |",
-                    Style::default()
-                        .fg(Theme::primary_dark())
-                        .add_modifier(Modifier::BOLD),
-                ));
+                last.spans.push(caret);
             } else {
-                md_lines.push(Line::from(Span::styled(
-                    "  |",
-                    Style::default()
-                        .fg(Theme::primary_dark())
-                        .add_modifier(Modifier::BOLD),
-                )));
+                md_lines.push(Line::from(vec![Span::raw("  "), caret]));
             }
             lines.extend(md_lines);
             lines.push(Line::raw(""));
         } else if self.agent_status == AgentStatus::Reasoning {
-            // THINKING ANIMATION: Rotating braille spinner with pulsating dots
-            let spinner_ch = SPINNER_FRAMES[self.spinner_idx];
-            let dots_count = (self.spinner_idx % 4) + 1;
-            let dots = ".".repeat(dots_count);
-            lines.push(Line::from(vec![Span::styled(
-                format!("  Thinking{dots} {spinner_ch}"),
-                Style::default().fg(Theme::primary_muted()),
-            )]));
-            lines.push(Line::raw(""));
+            let phase = self.status_since.elapsed().as_millis();
+            push_thinking_line(
+                &mut lines,
+                phase,
+                format_elapsed(self.status_since.elapsed()).as_deref(),
+            );
         } else if let AgentStatus::ExecutingTool(ref tool_name) = self.agent_status {
-            let spinner_ch = SPINNER_FRAMES[self.spinner_idx];
-            lines.push(Line::from(vec![
-                Span::styled("  ◆ ", Style::default().fg(Theme::primary())),
-                Span::styled(
-                    format!("{tool_name} {spinner_ch}"),
-                    Style::default().fg(Theme::text_muted()),
-                ),
-            ]));
-            lines.push(Line::raw(""));
+            let phase = self.status_since.elapsed().as_millis();
+            push_tool_line(
+                &mut lines,
+                tool_name,
+                phase,
+                format_elapsed(self.status_since.elapsed()).as_deref(),
+            );
         }
 
         let inner_height = area.height as usize;
@@ -3549,6 +3562,237 @@ pub fn wrap_line(line: Line<'static>, max_width: usize) -> Vec<Line<'static>> {
     }
 }
 
+fn smoothstep(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn blend_rgb(from: Color, to: Color, t: f32) -> Color {
+    let t = t.clamp(0.0, 1.0);
+    let (Color::Rgb(r1, g1, b1), Color::Rgb(r2, g2, b2)) = (from, to) else {
+        return if t >= 0.5 { to } else { from };
+    };
+    let mix = |a: u8, b: u8| -> u8 { (a as f32 + (b as f32 - a as f32) * t).round() as u8 };
+    Color::Rgb(mix(r1, r2), mix(g1, g2), mix(b1, b2))
+}
+
+/// Brightness of one glyph under a highlight that travels across `len` characters.
+fn shimmer_amount(index: usize, len: usize, phase_ms: u128) -> f32 {
+    let len = len.max(1) as f32;
+    let travel = len + 3.0;
+    let head = ((phase_ms % SHIMMER_PERIOD_MS) as f32 / SHIMMER_PERIOD_MS as f32) * travel - 1.5;
+    let dist = (index as f32 - head).abs();
+    smoothstep(1.0 - dist / 2.2)
+}
+
+fn shimmer_spans(
+    text: &str,
+    phase_ms: u128,
+    dim: Color,
+    bright: Color,
+    bg: Option<Color>,
+    bold: bool,
+) -> Vec<Span<'static>> {
+    let chars: Vec<char> = text.chars().collect();
+    let len = chars.len();
+    chars
+        .into_iter()
+        .enumerate()
+        .map(|(index, ch)| {
+            let mut style =
+                Style::default().fg(blend_rgb(dim, bright, shimmer_amount(index, len, phase_ms)));
+            if let Some(bg) = bg {
+                style = style.bg(bg);
+            }
+            if bold {
+                style = style.add_modifier(Modifier::BOLD);
+            }
+            Span::styled(ch.to_string(), style)
+        })
+        .collect()
+}
+
+fn pulse_level(phase_ms: u128, index: usize) -> (char, f32) {
+    let wave = ((phase_ms as f32 / 160.0) + index as f32 * 0.85).sin();
+    let height = (wave + 1.0) * 0.5;
+    let idx = (height * (BAR_LEVELS.len() - 1) as f32).round() as usize;
+    (BAR_LEVELS[idx.min(BAR_LEVELS.len() - 1)], height)
+}
+
+fn pulse_chars(phase_ms: u128, cells: usize) -> String {
+    (0..cells)
+        .map(|index| pulse_level(phase_ms, index).0)
+        .collect()
+}
+
+fn pulse_spans(phase_ms: u128, cells: usize, dim: Color, bright: Color) -> Vec<Span<'static>> {
+    (0..cells)
+        .map(|index| {
+            let (ch, height) = pulse_level(phase_ms, index);
+            Span::styled(
+                ch.to_string(),
+                Style::default().fg(blend_rgb(dim, bright, 0.25 + height * 0.75)),
+            )
+        })
+        .collect()
+}
+
+fn format_elapsed(elapsed: Duration) -> Option<String> {
+    let secs = elapsed.as_secs();
+    if secs == 0 {
+        None
+    } else if secs < 60 {
+        Some(format!("{secs}s"))
+    } else {
+        Some(format!("{}m {:02}s", secs / 60, secs % 60))
+    }
+}
+
+fn push_thinking_line(lines: &mut Vec<Line<'static>>, phase_ms: u128, elapsed: Option<&str>) {
+    let mut spans = vec![Span::raw("  ")];
+    spans.extend(pulse_spans(
+        phase_ms,
+        5,
+        Theme::text_dim(),
+        Theme::primary_light(),
+    ));
+    spans.push(Span::raw("  "));
+    spans.extend(shimmer_spans(
+        "Thinking",
+        phase_ms,
+        Theme::text_dim(),
+        Theme::primary_light(),
+        None,
+        false,
+    ));
+    if let Some(elapsed) = elapsed {
+        spans.push(Span::styled(
+            format!("  {elapsed}"),
+            Style::default().fg(Theme::text_dim()),
+        ));
+    }
+    lines.push(Line::from(spans));
+    lines.push(Line::raw(""));
+}
+
+fn push_tool_line(
+    lines: &mut Vec<Line<'static>>,
+    name: &str,
+    phase_ms: u128,
+    elapsed: Option<&str>,
+) {
+    let mut spans = vec![Span::styled("  ◆ ", Style::default().fg(Theme::primary()))];
+    spans.extend(shimmer_spans(
+        name,
+        phase_ms,
+        Theme::text_dim(),
+        Theme::text_bright(),
+        None,
+        false,
+    ));
+    spans.push(Span::raw("  "));
+    spans.extend(pulse_spans(phase_ms, 4, Theme::text_dim(), Theme::info()));
+    if let Some(elapsed) = elapsed {
+        spans.push(Span::styled(
+            format!("  {elapsed}"),
+            Style::default().fg(Theme::text_dim()),
+        ));
+    }
+    lines.push(Line::from(spans));
+    lines.push(Line::raw(""));
+}
+
+/// Caret that stays one cell wide and dims instead of disappearing.
+fn writing_caret(phase_ms: u128) -> Span<'static> {
+    let bright = (phase_ms / 420) % 2 == 0;
+    let color = if bright {
+        Theme::primary_light()
+    } else {
+        Theme::text_dim()
+    };
+    Span::styled("▌", Style::default().fg(color).add_modifier(Modifier::BOLD))
+}
+
+fn snap_to_char_boundary(content: &str, index: usize) -> usize {
+    if index >= content.len() {
+        return content.len();
+    }
+    if content.is_char_boundary(index) {
+        return index;
+    }
+    content
+        .char_indices()
+        .map(|(i, _)| i)
+        .find(|i| *i >= index)
+        .unwrap_or(content.len())
+}
+
+struct RevealPace {
+    chars_per_sec: u128,
+    cap_chars: usize,
+}
+
+/// Short replies step a few characters at a time. Long replies catch up.
+fn reveal_pace(remaining_bytes: usize) -> RevealPace {
+    if remaining_bytes > 1_800 {
+        RevealPace {
+            chars_per_sec: 2_200,
+            cap_chars: 48,
+        }
+    } else if remaining_bytes > 600 {
+        RevealPace {
+            chars_per_sec: 900,
+            cap_chars: 18,
+        }
+    } else {
+        RevealPace {
+            chars_per_sec: 280,
+            cap_chars: 6,
+        }
+    }
+}
+
+fn advance_displayed(content: &str, displayed: usize, elapsed_ms: u128) -> usize {
+    let displayed = snap_to_char_boundary(content, displayed);
+    if displayed >= content.len() || elapsed_ms == 0 {
+        return displayed;
+    }
+    let pace = reveal_pace(content.len() - displayed);
+    let mut count = (elapsed_ms.saturating_mul(pace.chars_per_sec) / 1_000) as usize;
+    if count == 0 {
+        count = 1;
+    }
+    count = count.min(pace.cap_chars);
+
+    let mut target = displayed;
+    let mut taken = 0;
+    for ch in content[displayed..].chars() {
+        if taken >= count {
+            break;
+        }
+        target += ch.len_utf8();
+        taken += 1;
+    }
+
+    let mut word_chars = 0;
+    let mut word_bytes = 0;
+    for ch in content[target..].chars() {
+        if ch.is_whitespace() {
+            break;
+        }
+        word_chars += 1;
+        word_bytes += ch.len_utf8();
+        if word_chars > WORD_SNAP_CHARS {
+            word_bytes = 0;
+            break;
+        }
+    }
+    if (1..=WORD_SNAP_CHARS).contains(&word_chars) {
+        target += word_bytes;
+    }
+    target.min(content.len())
+}
+
 fn current_timestamp() -> String {
     use std::time::SystemTime;
     let now = SystemTime::now()
@@ -3598,8 +3842,7 @@ mod tests {
             is_paused: Arc::new(AtomicBool::new(false)),
             scroll_offset: 0,
             auto_scroll: true,
-            spinner_idx: 0,
-            last_tick: Instant::now(),
+            status_since: Instant::now(),
             show_model_picker: false,
             model_picker_index: 0,
             show_theme_picker: false,
@@ -3688,8 +3931,7 @@ mod tests {
             is_paused: Arc::new(AtomicBool::new(false)),
             scroll_offset: 0,
             auto_scroll: true,
-            spinner_idx: 0,
-            last_tick: Instant::now(),
+            status_since: Instant::now(),
             show_model_picker: false,
             model_picker_index: 0,
             show_theme_picker: false,
@@ -3869,8 +4111,7 @@ mod tests {
             is_paused: Arc::new(AtomicBool::new(false)),
             scroll_offset: 0,
             auto_scroll: true,
-            spinner_idx: 0,
-            last_tick: Instant::now(),
+            status_since: Instant::now(),
             show_model_picker: false,
             model_picker_index: 0,
             show_theme_picker: false,
@@ -3943,8 +4184,7 @@ mod tests {
             is_paused: Arc::new(AtomicBool::new(false)),
             scroll_offset: 0,
             auto_scroll: true,
-            spinner_idx: 0,
-            last_tick: Instant::now(),
+            status_since: Instant::now(),
             show_model_picker: false,
             model_picker_index: 0,
             show_theme_picker: false,
@@ -4028,8 +4268,7 @@ mod tests {
             is_paused: Arc::new(AtomicBool::new(false)),
             scroll_offset: 0,
             auto_scroll: true,
-            spinner_idx: 0,
-            last_tick: Instant::now(),
+            status_since: Instant::now(),
             show_model_picker: false,
             model_picker_index: 0,
             show_theme_picker: false,
@@ -4076,5 +4315,63 @@ mod tests {
             next_session_config.default_model.as_deref(),
             Some("anthropic/claude-sonnet-5.5")
         );
+    }
+
+    #[test]
+    fn pulse_bar_keeps_its_width_and_moves() {
+        let start = pulse_chars(0, 5);
+        let later = pulse_chars(500, 5);
+        assert_eq!(start.chars().count(), 5);
+        assert_eq!(later.chars().count(), 5);
+        assert_ne!(start, later);
+        for ch in start.chars().chain(later.chars()) {
+            assert!(BAR_LEVELS.contains(&ch), "unexpected pulse glyph {ch}");
+        }
+    }
+
+    #[test]
+    fn shimmer_highlight_travels_across_the_label() {
+        assert!(shimmer_amount(6, 12, 700) > 0.95);
+        assert_eq!(shimmer_amount(0, 12, 700), 0.0);
+        assert!(shimmer_amount(0, 12, 0) > shimmer_amount(8, 12, 0));
+    }
+
+    #[test]
+    fn blend_rgb_midpoint_mixes_each_channel() {
+        assert_eq!(
+            blend_rgb(Color::Rgb(0, 0, 0), Color::Rgb(100, 50, 0), 0.5),
+            Color::Rgb(50, 25, 0)
+        );
+    }
+
+    #[test]
+    fn elapsed_label_stays_quiet_until_a_full_second() {
+        assert_eq!(format_elapsed(Duration::from_millis(900)), None);
+        assert_eq!(
+            format_elapsed(Duration::from_secs(4)),
+            Some("4s".to_string())
+        );
+        assert_eq!(
+            format_elapsed(Duration::from_secs(75)),
+            Some("1m 15s".to_string())
+        );
+    }
+
+    #[test]
+    fn reveal_steps_on_char_boundaries_and_catches_up() {
+        assert_eq!(advance_displayed("hello", 2, 0), 2);
+
+        let word = "héllo world";
+        let snapped = advance_displayed(word, 0, 8);
+        assert!(word.is_char_boundary(snapped));
+        assert_eq!(&word[..snapped], "héllo");
+
+        let token = "abcdefghij rest";
+        assert_eq!(&token[..advance_displayed(token, 0, 20)], "abcde");
+
+        let long = "a".repeat(3_000);
+        let short = "a".repeat(80);
+        assert!(advance_displayed(&long, 0, 40) > advance_displayed(&short, 0, 40));
+        assert_eq!(advance_displayed("hi", 0, 10_000), 2);
     }
 }

@@ -51,6 +51,7 @@ fn test_gemini_request_serialization() {
             }),
         }],
         temperature: Some(0.2),
+        tool_choice: providers::ToolChoice::Auto,
     };
 
     let gemini_req = build_gemini_request(req);

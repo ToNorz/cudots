@@ -24,6 +24,7 @@ pub struct Agent {
     max_turns: usize,
     system_prompt: Option<String>,
     progress_hook: Option<ProgressHook>,
+    require_tool: bool,
 }
 
 impl Agent {
@@ -35,6 +36,7 @@ impl Agent {
             max_turns: 25,
             system_prompt: None,
             progress_hook: None,
+            require_tool: false,
         }
     }
 
@@ -50,6 +52,12 @@ impl Agent {
 
     pub fn with_progress_hook(mut self, hook: ProgressHook) -> Self {
         self.progress_hook = Some(hook);
+        self
+    }
+
+    /// When set, a prose answer is not completion until a tool has run.
+    pub fn with_require_tool(mut self, require_tool: bool) -> Self {
+        self.require_tool = require_tool;
         self
     }
 
@@ -89,6 +97,9 @@ impl Agent {
         let mut turn = 0;
         let mut has_modified_files = false;
         let mut repair_rounds: usize = 0;
+        let mut executed_tool = false;
+        let mut tool_nudges = 0;
+        let mut malformed_retries = 0;
 
         loop {
             if turn >= self.max_turns {
@@ -104,6 +115,11 @@ impl Agent {
                 messages: messages.clone(),
                 tools: tool_defs.clone(),
                 temperature: None,
+                tool_choice: if self.require_tool && !executed_tool {
+                    providers::ToolChoice::Required
+                } else {
+                    providers::ToolChoice::Auto
+                },
             };
 
             info!("Agent turn {}: sending request to provider...", turn);
@@ -141,6 +157,20 @@ impl Agent {
 
             match response.finish_reason {
                 FinishReason::Stop => {
+                    if self.require_tool && !executed_tool && tool_nudges < 2 {
+                        tool_nudges += 1;
+                        messages.push(Message {
+                            role: Role::User,
+                            content: tool_nudge(
+                                self.tools.iter().map(|tool| tool.name()).collect(),
+                                "No tool was called, so nothing was executed.",
+                            ),
+                            tool_calls: None,
+                            tool_results: None,
+                        });
+                        continue;
+                    }
+
                     let mut content = response
                         .content
                         .unwrap_or_else(|| "Task complete".to_string());
@@ -205,6 +235,7 @@ Please fix these errors before declaring the task verified and complete.",
                     ));
                 }
                 FinishReason::ToolCalls => {
+                    executed_tool = true;
                     let mut tool_results = Vec::new();
 
                     for call in &response.tool_calls {
@@ -238,7 +269,19 @@ Please fix these errors before declaring the task verified and complete.",
                                 Err(e) => serde_json::json!({ "error": e.to_string() }),
                             }
                         } else {
-                            serde_json::json!({ "error": format!("Unknown tool: '{}'. Please use only the tools provided in your tool definitions.", call.name) })
+                            let available: Vec<&str> =
+                                self.tools.iter().map(|t| t.name()).collect();
+                            serde_json::json!({
+                                "error": format!(
+                                    "Unknown tool: '{}'. Available tools: {}.",
+                                    call.name,
+                                    if available.is_empty() {
+                                        "(none for this turn)".to_string()
+                                    } else {
+                                        available.join(", ")
+                                    }
+                                )
+                            })
                         };
 
                         let tool_duration_ms = tool_start.elapsed().as_millis() as u64;
@@ -372,11 +415,35 @@ Maximum repair rounds ({}) reached. Please halt further automated modification a
                     ));
                 }
                 FinishReason::Error(e) => {
-                    return Err(CudotsError::ProviderError(format!("Provider error: {}", e)));
+                    let malformed = e.contains("MALFORMED_FUNCTION_CALL")
+                        || e.to_ascii_lowercase().contains("malformed function call");
+                    if malformed && !self.tools.is_empty() && malformed_retries < 2 {
+                        malformed_retries += 1;
+                        messages.push(Message {
+                            role: Role::User,
+                            content: tool_nudge(
+                                self.tools.iter().map(|tool| tool.name()).collect(),
+                                &format!(
+                                    "The previous function call was malformed and was not executed. {e}"
+                                ),
+                            ),
+                            tool_calls: None,
+                            tool_results: None,
+                        });
+                        continue;
+                    }
+                    return Err(CudotsError::ProviderError(e));
                 }
             }
         }
     }
+}
+
+fn tool_nudge(names: Vec<&str>, reason: &str) -> String {
+    format!(
+        "{reason} Call one of these tools now: {}. Use the function-call API with valid JSON arguments. Do not describe the plan and do not write code instead of a tool call.",
+        names.join(", ")
+    )
 }
 
 #[cfg(test)]
@@ -468,6 +535,131 @@ mod tests {
 
         let out = agent.run("hi".to_string(), &ctx).await.unwrap();
         assert_eq!(out.content, "Hello there");
+    }
+
+    #[tokio::test]
+    async fn prose_does_not_finish_a_turn_that_must_call_a_tool() {
+        let talk = providers::CompletionResponse {
+            id: "1".to_string(),
+            content: Some("I will use the echo tool.".to_string()),
+            tool_calls: vec![],
+            usage: UsageMetrics {
+                input_tokens: 10,
+                output_tokens: 5,
+                cached_tokens: None,
+                total_cost_estimate: None,
+            },
+            finish_reason: FinishReason::Stop,
+        };
+        let call = providers::CompletionResponse {
+            id: "2".to_string(),
+            content: None,
+            tool_calls: vec![providers::ToolCall {
+                id: "call_1".to_string(),
+                name: "echo".to_string(),
+                arguments: json!({ "text": "done" }),
+                thought_signature: None,
+            }],
+            usage: UsageMetrics {
+                input_tokens: 10,
+                output_tokens: 5,
+                cached_tokens: None,
+                total_cost_estimate: None,
+            },
+            finish_reason: FinishReason::ToolCalls,
+        };
+        let done = providers::CompletionResponse {
+            id: "3".to_string(),
+            content: Some("Pushed".to_string()),
+            tool_calls: vec![],
+            usage: UsageMetrics {
+                input_tokens: 10,
+                output_tokens: 5,
+                cached_tokens: None,
+                total_cost_estimate: None,
+            },
+            finish_reason: FinishReason::Stop,
+        };
+
+        let provider = Arc::new(MockProvider {
+            responses: std::sync::Mutex::new(vec![talk, call, done]),
+        });
+        let agent = Agent::new(provider, vec![Arc::new(EchoTool)], "test-model".to_string())
+            .with_require_tool(true);
+        let ctx = ToolContext {
+            workspace_dir: ".".to_string(),
+            storage: None,
+            graph: None,
+            guard: None,
+            verifier: None,
+        };
+
+        let out = agent
+            .run("push my local changes".to_string(), &ctx)
+            .await
+            .unwrap();
+        assert_eq!(out.content, "Pushed");
+    }
+
+    #[tokio::test]
+    async fn malformed_function_call_is_retried_instead_of_aborting() {
+        let broken = providers::CompletionResponse {
+            id: "1".to_string(),
+            content: None,
+            tool_calls: vec![],
+            usage: UsageMetrics {
+                input_tokens: 10,
+                output_tokens: 1,
+                cached_tokens: None,
+                total_cost_estimate: None,
+            },
+            finish_reason: FinishReason::Error("MALFORMED_FUNCTION_CALL".to_string()),
+        };
+        let call = providers::CompletionResponse {
+            id: "2".to_string(),
+            content: None,
+            tool_calls: vec![providers::ToolCall {
+                id: "call_1".to_string(),
+                name: "echo".to_string(),
+                arguments: json!({ "text": "ok" }),
+                thought_signature: None,
+            }],
+            usage: UsageMetrics {
+                input_tokens: 10,
+                output_tokens: 5,
+                cached_tokens: None,
+                total_cost_estimate: None,
+            },
+            finish_reason: FinishReason::ToolCalls,
+        };
+        let done = providers::CompletionResponse {
+            id: "3".to_string(),
+            content: Some("Committed".to_string()),
+            tool_calls: vec![],
+            usage: UsageMetrics {
+                input_tokens: 10,
+                output_tokens: 5,
+                cached_tokens: None,
+                total_cost_estimate: None,
+            },
+            finish_reason: FinishReason::Stop,
+        };
+
+        let provider = Arc::new(MockProvider {
+            responses: std::sync::Mutex::new(vec![broken, call, done]),
+        });
+        let agent = Agent::new(provider, vec![Arc::new(EchoTool)], "test-model".to_string())
+            .with_require_tool(true);
+        let ctx = ToolContext {
+            workspace_dir: ".".to_string(),
+            storage: None,
+            graph: None,
+            guard: None,
+            verifier: None,
+        };
+
+        let out = agent.run("commit this".to_string(), &ctx).await.unwrap();
+        assert_eq!(out.content, "Committed");
     }
 
     #[tokio::test]
