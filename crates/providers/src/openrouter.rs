@@ -266,19 +266,6 @@ pub fn parse_chat_response(
     })
 }
 
-#[derive(Deserialize)]
-struct OpenRouterModelsResp {
-    data: Option<Vec<OpenRouterModelItem>>,
-}
-
-#[derive(Deserialize)]
-struct OpenRouterModelItem {
-    id: String,
-    name: Option<String>,
-    description: Option<String>,
-    context_length: Option<u32>,
-}
-
 #[async_trait]
 impl Provider for OpenRouterProvider {
     fn capabilities(&self) -> ProviderCapabilities {
@@ -371,38 +358,35 @@ impl Provider for OpenRouterProvider {
     }
 
     async fn list_models(&self) -> Result<Vec<ModelInfo>, CudotsError> {
-        let url = "https://openrouter.ai/api/v1/models";
+        let url = crate::model_list::chat_models_url(&self.base_url);
         let res = self
             .client
-            .get(url)
+            .get(&url)
             .header("Authorization", format!("Bearer {}", self.api_key))
             .send()
             .await
-            .map_err(|e| CudotsError::ProviderError(e.to_string()))?;
+            .map_err(|err| {
+                CudotsError::ProviderError(crate::model_list::brief_provider_message(
+                    &err.to_string(),
+                    &self.api_key,
+                ))
+            })?;
 
-        if !res.status().is_success() {
-            let text = res.text().await.unwrap_or_default();
+        let status = res.status();
+        let body = res.text().await.map_err(|err| {
+            CudotsError::ProviderError(crate::model_list::brief_provider_message(
+                &err.to_string(),
+                &self.api_key,
+            ))
+        })?;
+        if !status.is_success() {
             return Err(CudotsError::ProviderError(format!(
-                "OpenRouter ListModels error: {}",
-                text
+                "OpenRouter model list failed (HTTP {}): {}",
+                status.as_u16(),
+                crate::model_list::brief_provider_message(&body, &self.api_key)
             )));
         }
-
-        let data: OpenRouterModelsResp = res
-            .json()
-            .await
-            .map_err(|e| CudotsError::ProviderError(e.to_string()))?;
-
-        let mut out = Vec::new();
-        for m in data.data.unwrap_or_default() {
-            out.push(ModelInfo {
-                id: m.id,
-                name: m.name,
-                description: m.description,
-                context_length: m.context_length,
-            });
-        }
-        Ok(out)
+        crate::model_list::parse_openrouter_models(&body)
     }
 }
 

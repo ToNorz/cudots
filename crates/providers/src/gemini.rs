@@ -394,21 +394,6 @@ pub fn parse_gemini_response(
     })
 }
 
-#[derive(Deserialize)]
-struct GeminiModelListResp {
-    models: Option<Vec<GeminiModelItem>>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct GeminiModelItem {
-    name: String,
-    display_name: Option<String>,
-    description: Option<String>,
-    input_token_limit: Option<u32>,
-    supported_generation_methods: Option<Vec<String>>,
-}
-
 #[async_trait]
 impl Provider for GeminiProvider {
     fn capabilities(&self) -> ProviderCapabilities {
@@ -491,58 +476,58 @@ impl Provider for GeminiProvider {
     }
 
     async fn list_models(&self) -> Result<Vec<ModelInfo>, CudotsError> {
-        let url = if let Some(base) = &self.base_url {
-            format!("{}/models?key={}", base, self.api_key)
-        } else {
-            format!(
-                "https://generativelanguage.googleapis.com/v1beta/models?key={}",
-                self.api_key
-            )
-        };
+        let endpoint = crate::model_list::gemini_models_endpoint(self.base_url.as_deref());
+        let mut page_token: Option<String> = None;
+        let mut seen_tokens = std::collections::HashSet::new();
+        let mut models = Vec::new();
 
-        let res = self
-            .client
-            .get(&url)
-            .send()
-            .await
-            .map_err(|e| CudotsError::ProviderError(e.to_string()))?;
-
-        if !res.status().is_success() {
-            let err_text = res.text().await.unwrap_or_default();
-            return Err(CudotsError::ProviderError(format!(
-                "API error: {}",
-                err_text
-            )));
+        // The list is paged. Stop after a repeated token so a bad cursor
+        // cannot loop forever.
+        for _ in 0..20 {
+            let url = crate::model_list::gemini_models_page_url(
+                &endpoint,
+                &self.api_key,
+                page_token.as_deref(),
+            )?;
+            let res = self.client.get(&url).send().await.map_err(|err| {
+                CudotsError::ProviderError(crate::model_list::brief_provider_message(
+                    &err.to_string(),
+                    &self.api_key,
+                ))
+            })?;
+            let status = res.status();
+            let body = res.text().await.map_err(|err| {
+                CudotsError::ProviderError(crate::model_list::brief_provider_message(
+                    &err.to_string(),
+                    &self.api_key,
+                ))
+            })?;
+            if !status.is_success() {
+                let message = format!(
+                    "Gemini model list failed (HTTP {}): {}",
+                    status.as_u16(),
+                    crate::model_list::brief_provider_message(&body, &self.api_key)
+                );
+                if models.is_empty() {
+                    return Err(CudotsError::ProviderError(message));
+                }
+                break;
+            }
+            let page = match crate::model_list::parse_gemini_models_page(&body) {
+                Ok(page) => page,
+                Err(err) if models.is_empty() => return Err(err),
+                Err(_) => break,
+            };
+            models.extend(page.models);
+            match page.next_page_token {
+                Some(token) if !token.is_empty() && seen_tokens.insert(token.clone()) => {
+                    page_token = Some(token);
+                }
+                _ => break,
+            }
         }
 
-        let data: GeminiModelListResp = res
-            .json()
-            .await
-            .map_err(|e| CudotsError::ProviderError(e.to_string()))?;
-
-        let models = data
-            .models
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|m| {
-                m.supported_generation_methods
-                    .as_ref()
-                    .map(|methods| methods.iter().any(|meth| meth == "generateContent"))
-                    .unwrap_or(false)
-            })
-            .map(|m| ModelInfo {
-                id: m
-                    .name
-                    .strip_prefix("models/")
-                    .unwrap_or(&m.name)
-                    .to_string(),
-                name: m.display_name.or(Some(m.name.clone())),
-                description: m.description,
-                context_length: m.input_token_limit,
-            })
-            .collect();
-
-        Ok(models)
+        Ok(crate::model_list::dedupe_models(models))
     }
 }
 

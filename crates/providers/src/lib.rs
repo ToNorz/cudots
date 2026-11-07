@@ -1,5 +1,6 @@
 pub mod gemini;
 pub mod mistral;
+mod model_list;
 pub mod openai;
 pub mod openrouter;
 

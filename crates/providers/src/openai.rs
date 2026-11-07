@@ -370,38 +370,35 @@ impl Provider for OpenAIProvider {
     }
 
     async fn list_models(&self) -> Result<Vec<ModelInfo>, CudotsError> {
-        Ok(vec![
-            ModelInfo {
-                id: "gpt-4o".to_string(),
-                name: Some("GPT-4o (ChatGPT)".to_string()),
-                description: Some("Flagship multimodal omni reasoning model".to_string()),
-                context_length: Some(128_000),
-            },
-            ModelInfo {
-                id: "gpt-4o-mini".to_string(),
-                name: Some("GPT-4o Mini".to_string()),
-                description: Some("Fast, affordable lightweight model".to_string()),
-                context_length: Some(128_000),
-            },
-            ModelInfo {
-                id: "o3-mini".to_string(),
-                name: Some("o3-mini".to_string()),
-                description: Some("High-intelligence reasoning for coding & math".to_string()),
-                context_length: Some(200_000),
-            },
-            ModelInfo {
-                id: "o1".to_string(),
-                name: Some("o1".to_string()),
-                description: Some("Deep reasoning flagship model".to_string()),
-                context_length: Some(200_000),
-            },
-            ModelInfo {
-                id: "o1-mini".to_string(),
-                name: Some("o1-mini".to_string()),
-                description: Some("Fast STEM & coding reasoning model".to_string()),
-                context_length: Some(128_000),
-            },
-        ])
+        let url = crate::model_list::chat_models_url(&self.base_url);
+        let res = self
+            .client
+            .get(&url)
+            .header("Authorization", format!("Bearer {}", self.api_key))
+            .send()
+            .await
+            .map_err(|err| {
+                CudotsError::ProviderError(crate::model_list::brief_provider_message(
+                    &err.to_string(),
+                    &self.api_key,
+                ))
+            })?;
+
+        let status = res.status();
+        let body = res.text().await.map_err(|err| {
+            CudotsError::ProviderError(crate::model_list::brief_provider_message(
+                &err.to_string(),
+                &self.api_key,
+            ))
+        })?;
+        if !status.is_success() {
+            return Err(CudotsError::ProviderError(format!(
+                "OpenAI model list failed (HTTP {}): {}",
+                status.as_u16(),
+                crate::model_list::brief_provider_message(&body, &self.api_key)
+            )));
+        }
+        crate::model_list::parse_openai_models(&body)
     }
 }
 
