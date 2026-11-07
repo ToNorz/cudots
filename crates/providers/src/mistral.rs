@@ -8,7 +8,6 @@ use crate::{
 use async_trait::async_trait;
 use cudots_core::errors::CudotsError;
 use reqwest::Client;
-use serde::Deserialize;
 
 pub struct MistralProvider {
     client: Client,
@@ -29,17 +28,6 @@ impl MistralProvider {
         self.base_url = url;
         self
     }
-}
-
-#[derive(Deserialize)]
-struct MistralModelsResp {
-    data: Option<Vec<MistralModelItem>>,
-}
-
-#[derive(Deserialize)]
-struct MistralModelItem {
-    id: String,
-    description: Option<String>,
 }
 
 #[async_trait]
@@ -130,38 +118,35 @@ impl Provider for MistralProvider {
     }
 
     async fn list_models(&self) -> Result<Vec<ModelInfo>, CudotsError> {
-        let url = "https://api.mistral.ai/v1/models";
+        let url = crate::model_list::chat_models_url(&self.base_url);
         let res = self
             .client
-            .get(url)
+            .get(&url)
             .header("Authorization", format!("Bearer {}", self.api_key))
             .send()
             .await
-            .map_err(|e| CudotsError::ProviderError(e.to_string()))?;
+            .map_err(|err| {
+                CudotsError::ProviderError(crate::model_list::brief_provider_message(
+                    &err.to_string(),
+                    &self.api_key,
+                ))
+            })?;
 
-        if !res.status().is_success() {
-            let text = res.text().await.unwrap_or_default();
+        let status = res.status();
+        let body = res.text().await.map_err(|err| {
+            CudotsError::ProviderError(crate::model_list::brief_provider_message(
+                &err.to_string(),
+                &self.api_key,
+            ))
+        })?;
+        if !status.is_success() {
             return Err(CudotsError::ProviderError(format!(
-                "Mistral ListModels error: {}",
-                text
+                "Mistral model list failed (HTTP {}): {}",
+                status.as_u16(),
+                crate::model_list::brief_provider_message(&body, &self.api_key)
             )));
         }
-
-        let data: MistralModelsResp = res
-            .json()
-            .await
-            .map_err(|e| CudotsError::ProviderError(e.to_string()))?;
-
-        let mut out = Vec::new();
-        for m in data.data.unwrap_or_default() {
-            out.push(ModelInfo {
-                id: m.id.clone(),
-                name: Some(m.id),
-                description: m.description,
-                context_length: None,
-            });
-        }
-        Ok(out)
+        crate::model_list::parse_mistral_models(&body)
     }
 }
 

@@ -8,7 +8,7 @@ Cudots is designed as a Cargo workspace with the following crates to ensure modu
 
 - **cli**: Command-line interface handling user interaction, sessions, and visual outputs.
 - **core**: Shared primitives, configuration, error types, and application state.
-- **providers**: Provider adapters for Gemini, OpenRouter, and Mistral, standardizing API communication and tool calling.
+- **providers**: Provider adapters for OpenAI, Gemini, OpenRouter, and Mistral. Each adapter lists the chat models the configured API key can call.
 - **agent**: Agent orchestration, planning, loop execution, and progress tracking.
 - **tools**: The typed tool registry and execution implementations for codebase operations.
 - **indexer**: Source parsing and indexing using language-aware parsers.

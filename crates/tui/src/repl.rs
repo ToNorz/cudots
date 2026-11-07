@@ -342,6 +342,10 @@ pub struct ReplSession {
     status_since: Instant,
     show_model_picker: bool,
     model_picker_index: usize,
+    model_filter: String,
+    model_catalog_rx: Option<tokio::sync::oneshot::Receiver<crate::model_picker::LoadedModels>>,
+    model_catalog_note: String,
+    model_catalog_fresh: bool,
     show_theme_picker: bool,
     theme_picker_index: usize,
     configured_models: Vec<crate::model_picker::ModelOption>,
@@ -477,6 +481,10 @@ impl ReplSession {
             status_since: Instant::now(),
             show_model_picker: false,
             model_picker_index,
+            model_filter: String::new(),
+            model_catalog_rx: None,
+            model_catalog_note: String::new(),
+            model_catalog_fresh: false,
             show_theme_picker: false,
             theme_picker_index: 0,
             configured_models,
@@ -756,6 +764,8 @@ impl ReplSession {
                 }
             }
 
+            self.poll_model_catalog();
+
             // Render Frame
             terminal.draw(|f| self.render(f))?;
 
@@ -1009,12 +1019,26 @@ impl ReplSession {
 
         // Model Picker Interception
         if self.show_model_picker {
+            if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
+                return Ok(true);
+            }
+            let shown_len = self.visible_models().len();
+            let filter_empty = self.model_filter.is_empty();
             match key.code {
-                KeyCode::Esc | KeyCode::Char('q') => {
+                KeyCode::Esc => {
+                    if filter_empty {
+                        self.show_model_picker = false;
+                    } else {
+                        self.model_filter.clear();
+                        self.sync_model_picker_index();
+                    }
+                    return Ok(false);
+                }
+                KeyCode::Char('q') if filter_empty => {
                     self.show_model_picker = false;
                     return Ok(false);
                 }
-                KeyCode::Char('l') | KeyCode::Char('L') => {
+                KeyCode::Char('l') | KeyCode::Char('L') if filter_empty => {
                     self.show_model_picker = false;
                     self.open_login_modal();
                     return Ok(false);
@@ -1022,30 +1046,67 @@ impl ReplSession {
                 KeyCode::Char('a')
                 | KeyCode::Char('A')
                 | KeyCode::Char('p')
-                | KeyCode::Char('P') => {
+                | KeyCode::Char('P')
+                    if filter_empty =>
+                {
                     self.show_model_picker = false;
                     self.open_provider_modal();
                     return Ok(false);
                 }
-                KeyCode::Up | KeyCode::Char('k') => {
+                KeyCode::Up | KeyCode::Char('k') if filter_empty || key.code == KeyCode::Up => {
                     self.model_picker_index = self.model_picker_index.saturating_sub(1);
                     return Ok(false);
                 }
-                KeyCode::Down | KeyCode::Char('j') => {
-                    if !self.configured_models.is_empty()
-                        && self.model_picker_index + 1 < self.configured_models.len()
-                    {
+                KeyCode::Down | KeyCode::Char('j') if filter_empty || key.code == KeyCode::Down => {
+                    if shown_len > 0 && self.model_picker_index + 1 < shown_len {
                         self.model_picker_index += 1;
                     }
                     return Ok(false);
                 }
+                KeyCode::PageUp => {
+                    self.model_picker_index = self.model_picker_index.saturating_sub(8);
+                    return Ok(false);
+                }
+                KeyCode::PageDown => {
+                    if shown_len > 0 {
+                        self.model_picker_index = (self.model_picker_index + 8).min(shown_len - 1);
+                    }
+                    return Ok(false);
+                }
+                KeyCode::Home => {
+                    self.model_picker_index = 0;
+                    return Ok(false);
+                }
+                KeyCode::End => {
+                    self.model_picker_index = shown_len.saturating_sub(1);
+                    return Ok(false);
+                }
+                KeyCode::Backspace => {
+                    self.model_filter.pop();
+                    self.sync_model_picker_index();
+                    return Ok(false);
+                }
+                KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    self.model_filter.clear();
+                    self.sync_model_picker_index();
+                    return Ok(false);
+                }
                 KeyCode::Enter => {
                     if let Some(chosen) =
-                        self.configured_models.get(self.model_picker_index).cloned()
+                        self.visible_models().get(self.model_picker_index).cloned()
                     {
                         self.switch_to_model(&chosen);
                     }
                     self.show_model_picker = false;
+                    self.model_filter.clear();
+                    return Ok(false);
+                }
+                KeyCode::Char(ch)
+                    if !key.modifiers.contains(KeyModifiers::CONTROL)
+                        && !key.modifiers.contains(KeyModifiers::ALT) =>
+                {
+                    self.model_filter.push(ch);
+                    self.sync_model_picker_index();
                     return Ok(false);
                 }
                 _ => {
@@ -1410,7 +1471,7 @@ impl ReplSession {
             p_canonical.to_string(),
             default_model.clone(),
         );
-        self.configured_models = crate::model_picker::get_configured_models(&self.config);
+        self.invalidate_model_catalog();
 
         if let Err(e) = self.save_config() {
             self.chat_entries.push(ChatEntry {
@@ -1535,7 +1596,7 @@ impl ReplSession {
             p_canonical.to_string(),
             default_model.clone(),
         );
-        self.configured_models = crate::model_picker::get_configured_models(&self.config);
+        self.invalidate_model_catalog();
 
         if let Err(e) = self.save_config() {
             self.chat_entries.push(ChatEntry {
@@ -1563,13 +1624,72 @@ impl ReplSession {
         self.show_theme_picker = false;
         self.show_model_picker = !self.show_model_picker;
         if self.show_model_picker {
-            self.configured_models = crate::model_picker::get_configured_models(&self.config);
-            self.model_picker_index = self
-                .configured_models
-                .iter()
-                .position(|m| m.model_id == self.model)
-                .unwrap_or(0);
+            self.model_filter.clear();
+            if !self.model_catalog_fresh {
+                self.configured_models = crate::model_picker::get_configured_models(&self.config);
+                self.start_model_catalog_load();
+            }
+            self.sync_model_picker_index();
         }
+    }
+
+    fn invalidate_model_catalog(&mut self) {
+        self.model_catalog_fresh = false;
+        self.model_catalog_rx = None;
+        self.model_catalog_note.clear();
+        self.configured_models = crate::model_picker::get_configured_models(&self.config);
+    }
+
+    fn start_model_catalog_load(&mut self) {
+        if self.model_catalog_rx.is_some() {
+            return;
+        }
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let config = self.config.clone();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        handle.spawn(async move {
+            let loaded = crate::model_picker::load_configured_models(&config).await;
+            let _ = tx.send(loaded);
+        });
+        self.model_catalog_rx = Some(rx);
+    }
+
+    fn poll_model_catalog(&mut self) {
+        let pending = self.model_catalog_rx.take();
+        let Some(mut rx) = pending else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(loaded) => {
+                if !loaded.models.is_empty() {
+                    self.configured_models = loaded.models;
+                }
+                self.model_catalog_note = loaded.note.unwrap_or_default();
+                self.model_catalog_fresh = loaded.from_api;
+                self.sync_model_picker_index();
+            }
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty) => {
+                self.model_catalog_rx = Some(rx);
+            }
+            Err(tokio::sync::oneshot::error::TryRecvError::Closed) => {
+                self.model_catalog_note =
+                    "Could not load the model list from the provider.".to_string();
+            }
+        }
+    }
+
+    fn visible_models(&self) -> Vec<crate::model_picker::ModelOption> {
+        crate::model_picker::filter_models(&self.configured_models, &self.model_filter)
+    }
+
+    fn sync_model_picker_index(&mut self) {
+        let shown = self.visible_models();
+        self.model_picker_index = shown
+            .iter()
+            .position(|model| model.model_id == self.model && model.provider == self.provider_name)
+            .unwrap_or(0);
     }
 
     fn open_theme_picker(&mut self) {
@@ -3215,127 +3335,81 @@ impl ReplSession {
     }
 
     fn render_model_picker_modal(&self, frame: &mut Frame, area: Rect) {
-        let width = 76.min(area.width.saturating_sub(4));
-        let lines_needed = if self.configured_models.is_empty() {
+        let shown = self.visible_models();
+        let content_rows = if self.configured_models.is_empty() {
             8
         } else {
-            self.configured_models.len() as u16 + 6
+            shown.len() as u16 + 6
         };
-        let height = lines_needed.min(area.height.saturating_sub(4));
-
-        let x = (area.width.saturating_sub(width)) / 2;
-        let y = (area.height.saturating_sub(height)) / 2;
-        let modal_area = Rect::new(x, y, width, height);
+        let modal_area = crate::model_picker::picker_bounds(area, content_rows);
 
         frame.render_widget(Clear, modal_area);
 
+        let loading = self.model_catalog_rx.is_some();
+        let help = if self.model_filter.is_empty() {
+            " [Up/Down/j/k] Move | Type to filter | [Enter] Use | [l] Login | [a] Key | [Esc] Close "
+        } else {
+            " [Up/Down] Move | Type to filter | [Backspace] Edit | [Enter] Use | [Esc] Clear "
+        };
         let block = Block::default()
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
             .border_style(Style::default().fg(Theme::primary_dark()))
             .style(Style::default().bg(Theme::dark_bg()))
             .title(Span::styled(
-                " Select Model from Configured Providers ",
+                crate::model_picker::picker_title(
+                    self.configured_models.len(),
+                    shown.len(),
+                    &self.model_filter,
+                    loading,
+                ),
                 Style::default()
                     .fg(Theme::primary_dark())
                     .add_modifier(Modifier::BOLD),
             ))
-            .title_bottom(Span::styled(
-                " [Up/Down/j/k] Navigate | [Enter] Switch Model | [l] Account Login | [a] Set API Key | [Esc] Close ",
-                Style::default().fg(Theme::text_dim()),
-            ));
+            .title_bottom(Span::styled(help, Style::default().fg(Theme::text_dim())));
 
         if self.configured_models.is_empty() {
             let empty_text = vec![
                 Line::raw(""),
-                Line::from(vec![
-                    Span::styled("  No configured providers available.", Style::default().fg(Theme::warning())),
-                ]),
-                Line::from(vec![
-                    Span::styled("  Configure API keys in config or environment variables (e.g., GEMINI_API_KEY).", Style::default().fg(Theme::text_muted())),
-                ]),
+                Line::from(vec![Span::styled(
+                    "  No configured providers available.",
+                    Style::default().fg(Theme::warning()),
+                )]),
+                Line::from(vec![Span::styled(
+                    "  Configure an API key with /key, then reopen this list.",
+                    Style::default().fg(Theme::text_muted()),
+                )]),
             ];
-            let p = Paragraph::new(empty_text).block(block);
-            frame.render_widget(p, modal_area);
+            let paragraph = Paragraph::new(empty_text).block(block);
+            frame.render_widget(paragraph, modal_area);
             return;
         }
 
-        let mut lines = Vec::new();
-        lines.push(Line::raw(""));
-
-        let mut current_provider = "";
-        for (idx, opt) in self.configured_models.iter().enumerate() {
-            if opt.provider != current_provider {
-                current_provider = &opt.provider;
-                let provider_name = match current_provider {
-                    "openai" => "OpenAI / ChatGPT",
-                    "gemini" => "Google Gemini",
-                    "openrouter" => "OpenRouter",
-                    "mistral" => "Mistral AI",
-                    other => other,
-                };
-                lines.push(Line::from(vec![Span::styled(
-                    format!("  -- {} -------------------------", provider_name),
-                    Style::default()
-                        .fg(Theme::primary_dark())
-                        .add_modifier(Modifier::BOLD),
-                )]));
-            }
-
-            let is_focused = idx == self.model_picker_index;
-            let is_active = opt.model_id == self.model;
-
-            let cursor_str = if is_focused { " > " } else { "   " };
-            let active_badge = if is_active { " [active]" } else { "" };
-
-            let row_style = if is_focused {
-                Style::default()
-                    .fg(Theme::text_bright())
-                    .bg(Theme::hover_bg())
-                    .add_modifier(Modifier::BOLD)
-            } else {
-                Style::default().fg(Theme::text_main())
-            };
-
-            lines.push(Line::from(vec![
-                Span::styled(
-                    cursor_str,
-                    if is_focused {
-                        Style::default()
-                            .fg(Theme::primary_dark())
-                            .bg(Theme::hover_bg())
-                            .add_modifier(Modifier::BOLD)
-                    } else {
-                        Style::default().fg(Theme::text_dim())
-                    },
-                ),
-                Span::styled(format!("{:<28}", opt.model_id), row_style),
-                Span::styled(
-                    format!(" {}", opt.description),
-                    if is_focused {
-                        Style::default()
-                            .fg(Theme::primary_light())
-                            .bg(Theme::hover_bg())
-                    } else {
-                        Style::default().fg(Theme::text_muted())
-                    },
-                ),
-                Span::styled(
-                    active_badge,
-                    if is_focused {
-                        Style::default()
-                            .fg(Theme::success())
-                            .bg(Theme::hover_bg())
-                            .add_modifier(Modifier::BOLD)
-                    } else {
-                        Style::default().fg(Theme::success())
-                    },
-                ),
-            ]));
+        if shown.is_empty() {
+            let text = vec![
+                Line::raw(""),
+                Line::from(vec![Span::styled(
+                    format!("  No models match \"{}\".", self.model_filter),
+                    Style::default().fg(Theme::warning()),
+                )]),
+            ];
+            let paragraph = Paragraph::new(text).block(block);
+            frame.render_widget(paragraph, modal_area);
+            return;
         }
 
-        let p = Paragraph::new(lines).block(block);
-        frame.render_widget(p, modal_area);
+        let (lines, selected_line) = crate::model_picker::model_picker_lines(
+            &shown,
+            self.model_picker_index,
+            &self.provider_name,
+            &self.model,
+            &self.model_catalog_note,
+        );
+        let viewport = modal_area.height.saturating_sub(2) as usize;
+        let scroll = crate::model_picker::model_list_scroll(selected_line, lines.len(), viewport);
+        let paragraph = Paragraph::new(lines).block(block).scroll((scroll, 0));
+        frame.render_widget(paragraph, modal_area);
     }
 
     fn render_theme_picker_modal(&self, frame: &mut Frame, area: Rect) {
@@ -3845,6 +3919,10 @@ mod tests {
             status_since: Instant::now(),
             show_model_picker: false,
             model_picker_index: 0,
+            model_filter: String::new(),
+            model_catalog_rx: None,
+            model_catalog_note: String::new(),
+            model_catalog_fresh: false,
             show_theme_picker: false,
             theme_picker_index: 0,
             configured_models: Vec::new(),
@@ -3934,6 +4012,10 @@ mod tests {
             status_since: Instant::now(),
             show_model_picker: false,
             model_picker_index: 0,
+            model_filter: String::new(),
+            model_catalog_rx: None,
+            model_catalog_note: String::new(),
+            model_catalog_fresh: false,
             show_theme_picker: false,
             theme_picker_index: 0,
             configured_models: Vec::new(),
@@ -4114,6 +4196,10 @@ mod tests {
             status_since: Instant::now(),
             show_model_picker: false,
             model_picker_index: 0,
+            model_filter: String::new(),
+            model_catalog_rx: None,
+            model_catalog_note: String::new(),
+            model_catalog_fresh: false,
             show_theme_picker: false,
             theme_picker_index: 0,
             configured_models: Vec::new(),
@@ -4187,6 +4273,10 @@ mod tests {
             status_since: Instant::now(),
             show_model_picker: false,
             model_picker_index: 0,
+            model_filter: String::new(),
+            model_catalog_rx: None,
+            model_catalog_note: String::new(),
+            model_catalog_fresh: false,
             show_theme_picker: false,
             theme_picker_index: 0,
             configured_models: Vec::new(),
@@ -4271,6 +4361,10 @@ mod tests {
             status_since: Instant::now(),
             show_model_picker: false,
             model_picker_index: 0,
+            model_filter: String::new(),
+            model_catalog_rx: None,
+            model_catalog_note: String::new(),
+            model_catalog_fresh: false,
             show_theme_picker: false,
             theme_picker_index: 0,
             configured_models: Vec::new(),
