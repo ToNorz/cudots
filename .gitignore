@@ -1,3 +1,4 @@
 /target
 .cudots/
 **/.cudots/
+.DS_Store

@@ -47,7 +47,7 @@ impl Config {
             }
 
             if let Ok(home) = std::env::var("HOME") {
-                return PathBuf::from(&home).join("cudots").join("credentials.json");
+                return Self::home_credentials_path(Path::new(&home));
             }
 
             PathBuf::from(".cudots").join("config.json")
@@ -58,16 +58,21 @@ impl Config {
         let config_path = Self::default_config_path();
         let mut cfg = Self::load_from_file(&config_path).unwrap_or_default();
 
-        // `conets` was the former application name. Migrate any values that
-        // have not yet been written to the new config file so an upgrade does
-        // not look like a fresh install and ask the user to authenticate again.
+        // Older installs kept credentials in a visible `~/cudots` directory,
+        // or under the former `conets` name. Copy any values that are not yet
+        // in the hidden credentials file so an upgrade does not look like a
+        // fresh install and ask the user to authenticate again.
         let mut migrated = false;
+        let mut visible_credentials_to_remove = None;
         for legacy_path in Self::legacy_config_paths() {
             if legacy_path != config_path {
                 if let Ok(legacy) = Self::load_from_file(&legacy_path) {
                     cfg.merge_missing_from(&legacy);
                     if legacy_path.exists() {
                         migrated = true;
+                        if Self::is_visible_credentials_path(&legacy_path) {
+                            visible_credentials_to_remove = Some(legacy_path);
+                        }
                     }
                 }
             }
@@ -166,11 +171,53 @@ impl Config {
             }
         }
 
-        if migrated {
-            let _ = cfg.save_to(&config_path);
+        if migrated && cfg.save_to(&config_path).is_ok() {
+            // Drop the visible copy only after the hidden file is written.
+            if let Some(legacy) = visible_credentials_to_remove {
+                Self::remove_visible_credentials_store(&legacy);
+            }
         }
 
         cfg
+    }
+
+    /// `~/.cudots/credentials.json` — a hidden directory in the user's home.
+    fn home_credentials_path(home: &Path) -> PathBuf {
+        home.join(".cudots").join("credentials.json")
+    }
+
+    /// Previous location, `~/cudots/credentials.json`, which shows up in a
+    /// normal directory listing.
+    fn visible_credentials_path(home: &Path) -> PathBuf {
+        home.join("cudots").join("credentials.json")
+    }
+
+    fn is_visible_credentials_path(path: &Path) -> bool {
+        path.file_name()
+            .is_some_and(|name| name == "credentials.json")
+            && path
+                .parent()
+                .and_then(|dir| dir.file_name())
+                .is_some_and(|name| name == "cudots")
+    }
+
+    fn remove_visible_credentials_store(legacy: &Path) {
+        if !Self::is_visible_credentials_path(legacy) {
+            return;
+        }
+        if legacy.exists() {
+            let _ = fs::remove_file(legacy);
+        }
+        // Remove `~/cudots` only when this file was its last entry.
+        if let Some(parent) = legacy.parent() {
+            if parent.exists() {
+                if let Ok(entries) = fs::read_dir(parent) {
+                    if entries.count() == 0 {
+                        let _ = fs::remove_dir(parent);
+                    }
+                }
+            }
+        }
     }
 
     fn legacy_config_paths() -> Vec<PathBuf> {
@@ -184,6 +231,9 @@ impl Config {
             };
             let home = PathBuf::from(home);
             vec![
+                // Most recent previous store. Listed first so its values win
+                // over older filenames when several legacy files exist.
+                Self::visible_credentials_path(&home),
                 home.join(".cudots").join("config.json"),
                 home.join(".config").join("cudots").join("config.json"),
                 home.join(".config").join("conets").join("config.json"),
@@ -454,5 +504,18 @@ mod tests {
         std::env::remove_var("CUDOTS_CONFIG_PATH");
         std::env::remove_var("OPENAI_API_KEY");
         std::env::remove_var("CUDOTS_DEFAULT_PROVIDER");
+    }
+
+    #[test]
+    fn credentials_are_stored_in_a_hidden_home_directory() {
+        let home = Path::new("/Users/example");
+        let path = Config::home_credentials_path(home);
+        assert_eq!(path, home.join(".cudots").join("credentials.json"));
+        assert_ne!(path, Config::visible_credentials_path(home));
+        assert!(path
+            .parent()
+            .and_then(|dir| dir.file_name())
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with('.')));
     }
 }
