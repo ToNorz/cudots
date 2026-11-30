@@ -555,10 +555,18 @@ impl Session {
         self.loading_models = true;
         self.changed = true;
         let config = self.config.clone();
+        let access_cache = self
+            .config_source
+            .path()
+            .with_file_name("model_access.json");
         let generation = self.models_generation;
         let events = self.events_tx.clone();
         let load = self.runtime().spawn(async move {
-            tokio::time::timeout(MODEL_LIST_TIMEOUT, models::load_configured_models(&config)).await
+            tokio::time::timeout(
+                MODEL_LIST_TIMEOUT,
+                models::load_configured_models(&config, &access_cache),
+            )
+            .await
         });
         self.runtime().spawn(async move {
             let result = match load.await {

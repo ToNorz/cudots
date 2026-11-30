@@ -3,7 +3,7 @@
 //! Each parser skips entries it cannot read. One odd model must not discard
 //! the rest of the catalog the API key is allowed to use.
 
-use crate::ModelInfo;
+use crate::{ModelAccess, ModelInfo};
 use cudots_core::errors::CudotsError;
 use serde_json::Value;
 
@@ -285,6 +285,25 @@ pub fn is_openai_chat_model(id: &str) -> bool {
         || lower.starts_with("codex")
 }
 
+/// Reads the answer to a one-token Gemini request. Google lists the same
+/// models for every key, so trying one is the only way to learn whether this
+/// key may call it. A retired (404) or refused (403) model is unavailable, and
+/// so is one the key's tier has no quota for (429 with `limit: 0`) or one that
+/// rejects a plain `generateContent` request (400, e.g. "only supports
+/// Interactions API"), because Cudots sends exactly that. A plain 429 or a
+/// 503 only means busy right now.
+pub fn gemini_model_access(status: u16, body: &str) -> ModelAccess {
+    match status {
+        200..=299 => ModelAccess::Available,
+        // The key itself was refused, which says nothing about the model.
+        400 if body.contains("API key") => ModelAccess::Unknown,
+        400 | 403 | 404 => ModelAccess::Unavailable,
+        429 if body.contains("limit: 0") => ModelAccess::Unavailable,
+        429 | 503 => ModelAccess::Available,
+        _ => ModelAccess::Unknown,
+    }
+}
+
 /// `generateContent` models whose responses are text. Image, video, speech,
 /// and live models reject a normal text chat request.
 pub fn is_gemini_text_model(name: &str) -> bool {
@@ -483,6 +502,30 @@ fn finite_u32(number: f64) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gemini_access_hides_retired_and_zero_quota_models_only() {
+        // Bodies trimmed from real Gemini replies.
+        let retired = r#"{"error":{"code":404,"message":"This model models/gemini-2.5-pro is no longer available to new users.","status":"NOT_FOUND"}}"#;
+        let no_quota = r#"{"error":{"code":429,"message":"* Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 0, model: gemini-4-neon","status":"RESOURCE_EXHAUSTED"}}"#;
+        let busy = r#"{"error":{"code":429,"message":"* Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 15, model: gemini-3.5-flash","status":"RESOURCE_EXHAUSTED"}}"#;
+        let overloaded = r#"{"error":{"code":503,"message":"This model is currently experiencing high demand.","status":"UNAVAILABLE"}}"#;
+        let other_api = r#"{"error":{"code":400,"message":"This model only supports Interactions API.","status":"INVALID_ARGUMENT"}}"#;
+        let bad_key = r#"{"error":{"code":400,"message":"API key not valid. Please pass a valid API key.","status":"INVALID_ARGUMENT"}}"#;
+
+        assert_eq!(gemini_model_access(200, "{}"), ModelAccess::Available);
+        assert_eq!(gemini_model_access(404, retired), ModelAccess::Unavailable);
+        assert_eq!(gemini_model_access(403, ""), ModelAccess::Unavailable);
+        assert_eq!(gemini_model_access(429, no_quota), ModelAccess::Unavailable);
+        assert_eq!(gemini_model_access(429, busy), ModelAccess::Available);
+        assert_eq!(gemini_model_access(503, overloaded), ModelAccess::Available);
+        assert_eq!(
+            gemini_model_access(400, other_api),
+            ModelAccess::Unavailable
+        );
+        assert_eq!(gemini_model_access(400, bad_key), ModelAccess::Unknown);
+        assert_eq!(gemini_model_access(500, ""), ModelAccess::Unknown);
+    }
 
     #[test]
     fn openai_catalog_keeps_chat_models_and_skips_broken_entries() {

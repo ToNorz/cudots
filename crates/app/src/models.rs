@@ -3,7 +3,16 @@
 use crate::provider_setup::{build_provider, configured_key, find_provider};
 use crate::ModelOption;
 use cudots_core::{Config, CudotsError};
-use providers::ModelInfo;
+use providers::{ModelAccess, ModelInfo, Provider};
+use serde::{Deserialize, Serialize};
+use std::collections::hash_map::DefaultHasher;
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// How long a model access check is trusted before it is tried again.
+const ACCESS_TTL_SECS: u64 = 24 * 60 * 60;
 
 /// Provider id, model id and label.
 const BUILT_IN: &[(&str, &str, &str)] = &[
@@ -110,34 +119,161 @@ enum ProviderModels {
 }
 
 /// Ask every configured provider for the chat models its API key can call.
-pub(crate) async fn load_configured_models(config: &Config) -> LoadedModels {
+/// Access checks are cached in `access_cache` so they run at most once a day.
+pub(crate) async fn load_configured_models(config: &Config, access_cache: &Path) -> LoadedModels {
     if configured_models(config).is_empty() {
         return LoadedModels {
             models: Vec::new(),
             note: None,
         };
     }
+    let mut cache = AccessCache::load(access_cache);
+    let now = unix_now();
     let (openai, gemini, openrouter, mistral) = tokio::join!(
-        list_provider(config, "openai"),
-        list_provider(config, "gemini"),
-        list_provider(config, "openrouter"),
-        list_provider(config, "mistral"),
+        list_provider(config, "openai", &cache, now),
+        list_provider(config, "gemini", &cache, now),
+        list_provider(config, "openrouter", &cache, now),
+        list_provider(config, "mistral", &cache, now),
     );
-    assemble_loaded_models(config, [openai, gemini, openrouter, mistral])
+    let results = [openai, gemini, openrouter, mistral].map(|(id, models, checks)| {
+        if let Some((key, checks)) = checks {
+            cache.keys.entry(key).or_default().extend(checks);
+        }
+        (id, models)
+    });
+    cache.save(access_cache, now);
+    assemble_loaded_models(config, results)
 }
 
-async fn list_provider(config: &Config, id: &'static str) -> (&'static str, ProviderModels) {
-    let provider =
-        configured_key(config, id).and_then(|key| build_provider(id, key.trim().to_string()));
-    let Some(provider) = provider else {
-        return (id, ProviderModels::Unconfigured);
+/// New check results for one key: its cache entry name and model results.
+type NewChecks = Option<(String, HashMap<String, Checked>)>;
+
+async fn list_provider(
+    config: &Config,
+    id: &'static str,
+    cache: &AccessCache,
+    now: u64,
+) -> (&'static str, ProviderModels, NewChecks) {
+    let Some(key) = configured_key(config, id).map(|key| key.trim().to_string()) else {
+        return (id, ProviderModels::Unconfigured, None);
     };
-    let result = match provider.list_models().await {
-        Ok(models) => ProviderModels::Ready(models),
-        Err(CudotsError::ProviderError(message)) => ProviderModels::Failed(message),
-        Err(err) => ProviderModels::Failed(err.to_string()),
+    let Some(provider) = build_provider(id, key.clone()) else {
+        return (id, ProviderModels::Unconfigured, None);
     };
-    (id, result)
+    match provider.list_models().await {
+        Ok(models) => {
+            let cache_key = access_cache_key(id, &key);
+            let known = cache.fresh(&cache_key, now);
+            let (models, checks) = keep_accessible(provider.as_ref(), models, &known, now).await;
+            (id, ProviderModels::Ready(models), Some((cache_key, checks)))
+        }
+        Err(CudotsError::ProviderError(message)) => (id, ProviderModels::Failed(message), None),
+        Err(err) => (id, ProviderModels::Failed(err.to_string()), None),
+    }
+}
+
+/// Drops the models this key cannot call. Models with no fresh cached result
+/// are tried, all at once; a model whose check cannot decide is kept.
+async fn keep_accessible(
+    provider: &dyn Provider,
+    models: Vec<ModelInfo>,
+    known: &HashMap<String, bool>,
+    now: u64,
+) -> (Vec<ModelInfo>, HashMap<String, Checked>) {
+    let unchecked: Vec<&str> = models
+        .iter()
+        .map(|model| model.id.as_str())
+        .filter(|id| !known.contains_key(*id))
+        .collect();
+    let answers =
+        futures::future::join_all(unchecked.iter().map(|id| provider.check_model_access(id))).await;
+    let checks: HashMap<String, Checked> = unchecked
+        .into_iter()
+        .zip(answers)
+        .filter_map(|(id, access)| {
+            let available = match access {
+                ModelAccess::Available => true,
+                ModelAccess::Unavailable => false,
+                ModelAccess::Unknown => return None,
+            };
+            Some((id.to_string(), Checked { available, at: now }))
+        })
+        .collect();
+    let models = models
+        .into_iter()
+        .filter(|model| {
+            known
+                .get(&model.id)
+                .copied()
+                .or_else(|| checks.get(&model.id).map(|check| check.available))
+                .unwrap_or(true)
+        })
+        .collect();
+    (models, checks)
+}
+
+/// Saved model access results, so each model is tried at most once a day
+/// per key. Holds no secrets: keys are identified by a hash.
+#[derive(Default, Serialize, Deserialize)]
+struct AccessCache {
+    /// `provider:key hash` → model id → result.
+    keys: HashMap<String, HashMap<String, Checked>>,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+struct Checked {
+    available: bool,
+    /// Unix seconds.
+    at: u64,
+}
+
+impl AccessCache {
+    /// A missing or unreadable file is an empty cache.
+    fn load(path: &Path) -> Self {
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default()
+    }
+
+    /// Writes the cache without expired results. A failed write only means
+    /// the checks run again next time.
+    fn save(mut self, path: &Path, now: u64) {
+        for checks in self.keys.values_mut() {
+            checks.retain(|_, check| is_fresh(check, now));
+        }
+        self.keys.retain(|_, checks| !checks.is_empty());
+        if let Ok(text) = serde_json::to_string_pretty(&self) {
+            let _ = std::fs::write(path, text);
+        }
+    }
+
+    fn fresh(&self, key: &str, now: u64) -> HashMap<String, bool> {
+        self.keys
+            .get(key)
+            .into_iter()
+            .flatten()
+            .filter(|(_, check)| is_fresh(check, now))
+            .map(|(model, check)| (model.clone(), check.available))
+            .collect()
+    }
+}
+
+fn is_fresh(check: &Checked, now: u64) -> bool {
+    now.saturating_sub(check.at) < ACCESS_TTL_SECS
+}
+
+/// Names a key's cache entry without storing the key.
+fn access_cache_key(provider: &str, key: &str) -> String {
+    let mut hasher = DefaultHasher::new();
+    key.hash(&mut hasher);
+    format!("{provider}:{:016x}", hasher.finish())
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs())
 }
 
 fn assemble_loaded_models(
@@ -260,6 +396,108 @@ mod tests {
         assert!(configured.iter().any(|m| m.provider == "openai"));
         assert!(!configured.iter().any(|m| m.provider == "openrouter"));
         assert!(!configured.iter().any(|m| m.provider == "mistral"));
+    }
+
+    /// Answers access checks from a table and records which models it was asked about.
+    struct AccessTable {
+        answers: HashMap<&'static str, ModelAccess>,
+        asked: std::sync::Mutex<Vec<String>>,
+    }
+
+    #[async_trait::async_trait]
+    impl Provider for AccessTable {
+        fn capabilities(&self) -> providers::ProviderCapabilities {
+            providers::ProviderCapabilities {
+                supports_tool_calling: true,
+                supports_streaming: false,
+                native_context_caching: false,
+            }
+        }
+
+        async fn complete(
+            &self,
+            _: providers::CompletionRequest,
+        ) -> Result<providers::CompletionResponse, CudotsError> {
+            unreachable!("access checks never complete a chat")
+        }
+
+        async fn check_model_access(&self, model: &str) -> ModelAccess {
+            self.asked.lock().unwrap().push(model.to_string());
+            self.answers[model]
+        }
+    }
+
+    fn info(id: &str) -> ModelInfo {
+        ModelInfo {
+            id: id.to_string(),
+            name: None,
+            description: None,
+            context_length: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn only_models_the_key_can_call_are_kept_and_cached_ones_are_not_retried() {
+        let provider = AccessTable {
+            answers: HashMap::from([
+                ("works", ModelAccess::Available),
+                ("no-quota", ModelAccess::Unavailable),
+                ("timed-out", ModelAccess::Unknown),
+            ]),
+            asked: Default::default(),
+        };
+        let known = HashMap::from([
+            ("cached-yes".to_string(), true),
+            ("cached-no".to_string(), false),
+        ]);
+        let models = ["works", "no-quota", "timed-out", "cached-yes", "cached-no"]
+            .map(info)
+            .to_vec();
+
+        let (kept, checks) = keep_accessible(&provider, models, &known, 1_000).await;
+
+        let kept: Vec<_> = kept.iter().map(|model| model.id.as_str()).collect();
+        assert_eq!(kept, ["works", "timed-out", "cached-yes"]);
+        let mut asked = provider.asked.lock().unwrap().clone();
+        asked.sort();
+        assert_eq!(asked, ["no-quota", "timed-out", "works"]);
+        // Only definite answers are remembered.
+        assert!(checks["works"].available);
+        assert!(!checks["no-quota"].available);
+        assert!(!checks.contains_key("timed-out"));
+    }
+
+    #[test]
+    fn access_cache_forgets_old_results_and_hides_the_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("model_access.json");
+        let key = access_cache_key("gemini", "secret-key-123");
+        let mut cache = AccessCache::default();
+        cache.keys.insert(
+            key.clone(),
+            HashMap::from([
+                (
+                    "old".to_string(),
+                    Checked {
+                        available: false,
+                        at: 0,
+                    },
+                ),
+                (
+                    "new".to_string(),
+                    Checked {
+                        available: true,
+                        at: ACCESS_TTL_SECS,
+                    },
+                ),
+            ]),
+        );
+        cache.save(&path, ACCESS_TTL_SECS + 10);
+
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(!saved.contains("secret-key-123"));
+        let fresh = AccessCache::load(&path).fresh(&key, ACCESS_TTL_SECS + 10);
+        assert_eq!(fresh, HashMap::from([("new".to_string(), true)]));
     }
 
     #[test]

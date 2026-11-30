@@ -119,4 +119,19 @@ pub trait Provider: Send + Sync {
     async fn list_models(&self) -> Result<Vec<ModelInfo>, CudotsError> {
         Ok(vec![])
     }
+    /// Tries `model` with this key. Providers whose model list already
+    /// matches what the key can call answer `Unknown` without a request.
+    async fn check_model_access(&self, _model: &str) -> ModelAccess {
+        ModelAccess::Unknown
+    }
+}
+
+/// Whether an API key can call a model, found by trying it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModelAccess {
+    Available,
+    /// Retired, refused, or given no quota on this key's tier.
+    Unavailable,
+    /// The check could not decide, for example after a network error.
+    Unknown,
 }
