@@ -2,7 +2,8 @@ use async_trait::async_trait;
 use cudots_core::errors::CudotsError;
 use graph::CodebaseGraph;
 use providers::ToolDefinition;
-use safety::WorkspaceGuard;
+use safety::command_policy::{classify, CommandRisk};
+use safety::{PermissionLevel, WorkspaceGuard};
 use serde_json::Value;
 use std::fs;
 use std::path::Path;
@@ -679,6 +680,27 @@ impl Tool for ExecuteCommandTool {
             .ok_or_else(|| {
                 CudotsError::ToolError("Missing required parameter 'command'".to_string())
             })?;
+
+        // Until the window can ask a human, only FullAutonomy may run
+        // commands that need approval; blocked commands never run.
+        let full_autonomy = context
+            .guard
+            .as_ref()
+            .is_some_and(|g| g.permission_level() == PermissionLevel::FullAutonomy);
+        match classify(command) {
+            CommandRisk::Safe => {}
+            CommandRisk::NeedsApproval(_) if full_autonomy => {}
+            CommandRisk::NeedsApproval(reason) => {
+                return Err(CudotsError::ToolError(format!(
+                    "Command refused: it needs human approval ({reason}), and this session cannot grant it. Use a read-only command or a dedicated tool instead."
+                )));
+            }
+            CommandRisk::Blocked(reason) => {
+                return Err(CudotsError::ToolError(format!(
+                    "Command blocked by safety policy: {reason}. Do not retry it or a variation of it."
+                )));
+            }
+        }
 
         let timeout_secs = args
             .get("timeout_secs")

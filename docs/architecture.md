@@ -16,7 +16,7 @@ Cudots is designed as a Cargo workspace with the following crates to ensure modu
 - **graph**: Graph representation (nodes/edges), traversal, and graph querying logic.
 - **context**: Context retrieval pipeline, token budgeting, deduplication, and context ranking.
 - **storage**: SQLite persistence layer for the graph, task states, and telemetry.
-- **safety**: Permission enforcement, sandbox isolation, and validation for filesystem/command operations.
+- **safety**: Permission enforcement, sandbox isolation, and validation for filesystem/command operations. `command_policy::classify` labels every shell command `Safe` (read-only allowlist), `NeedsApproval`, or `Blocked` before `execute_command` runs it; blocked commands never run, and commands that need approval run only in `FullAutonomy` until an approval prompt exists.
 - **verification**: Diagnostic runners (tests, lint, build) and patch verification.
 - **observability**: Tracing, metric collection, and token/cost accounting.
 
