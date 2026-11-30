@@ -1,13 +1,18 @@
-pub mod rust_parser;
+pub mod parser;
+mod resolve;
 
 use cudots_core::errors::CudotsError;
 use graph::{CodebaseGraph, Edge, Node, NodeKind};
+use parser::Language;
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 use storage::Storage;
 use walkdir::WalkDir;
+
+/// Change this when the parser changes, so unchanged files are read again.
+const PARSER_VERSION: &str = "tree-sitter-1";
 
 #[derive(Debug, Clone, Default)]
 pub struct IndexStats {
@@ -57,35 +62,22 @@ impl Indexer {
         }
     }
 
-    pub fn is_ignored_path(path: &Path) -> bool {
-        let components: Vec<_> = path
-            .components()
-            .map(|c| c.as_os_str().to_string_lossy())
-            .collect();
-        for comp in &components {
-            if comp.starts_with('.') && comp != "." {
-                return true;
-            }
-            let comp_str = comp.as_ref();
-            if matches!(
-                comp_str,
+    /// Hidden folders, dependencies and build output.
+    fn is_ignored_name(name: &str) -> bool {
+        (name.starts_with('.') && name != ".")
+            || matches!(
+                name,
                 "target"
                     | "node_modules"
                     | "vendor"
                     | "venv"
-                    | ".venv"
                     | "env"
-                    | ".env"
                     | "virtualenv"
                     | "__pycache__"
-                    | ".pytest_cache"
-                    | ".mypy_cache"
                     | "deps"
                     | "packages"
                     | "Pods"
                     | "Carthage"
-                    | ".cargo"
-                    | ".cudots"
                     | "site-packages"
                     | "bower_components"
                     | "third_party"
@@ -96,48 +88,16 @@ impl Indexer {
                     | "out"
                     | "bin"
                     | "obj"
-                    | ".git"
-            ) {
-                return true;
-            }
-        }
+            )
+    }
 
-        let path_str = path.to_string_lossy();
-        if path_str.ends_with(".db")
-            || path_str.ends_with(".db-shm")
-            || path_str.ends_with(".db-wal")
-            || path_str.ends_with(".sqlite")
-            || path_str.ends_with(".lock")
-            || path_str.ends_with("-lock.json")
-            || path_str.ends_with(".lockb")
-        {
-            return true;
-        }
+    pub fn is_ignored_path(path: &Path) -> bool {
+        let in_ignored_folder = path
+            .components()
+            .any(|c| Self::is_ignored_name(&c.as_os_str().to_string_lossy()));
 
-        let file_name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_default();
-        if matches!(
-            file_name.as_str(),
-            "Cargo.lock"
-                | "package-lock.json"
-                | "pnpm-lock.yaml"
-                | "yarn.lock"
-                | "bun.lockb"
-                | "poetry.lock"
-                | "Pipfile.lock"
-                | "composer.lock"
-        ) {
-            return true;
-        }
-
-        // Only index actual source code files in the codebase graph
-        if !Self::is_source_file(path) {
-            return true;
-        }
-
-        false
+        // Only source code files go in the codebase graph.
+        in_ignored_folder || !Self::is_source_file(path)
     }
 
     pub fn compute_file_hash(path: &Path) -> Result<String, CudotsError> {
@@ -159,42 +119,9 @@ impl Indexer {
         let walker = WalkDir::new(workspace_root)
             .into_iter()
             .filter_entry(|e| {
-                if e.depth() == 0 {
-                    return true;
-                }
-                let name = e.file_name().to_string_lossy();
-                if e.file_type().is_dir() {
-                    if name.starts_with('.') {
-                        return false;
-                    }
-                    if matches!(
-                        name.as_ref(),
-                        "target"
-                            | "node_modules"
-                            | "vendor"
-                            | "venv"
-                            | ".venv"
-                            | "env"
-                            | "virtualenv"
-                            | "__pycache__"
-                            | "deps"
-                            | "packages"
-                            | "Pods"
-                            | "Carthage"
-                            | ".cargo"
-                            | ".cudots"
-                            | "dist"
-                            | "build"
-                            | "out"
-                            | "bin"
-                            | "obj"
-                            | "third_party"
-                            | "external"
-                    ) {
-                        return false;
-                    }
-                }
-                true
+                e.depth() == 0
+                    || !e.file_type().is_dir()
+                    || !Self::is_ignored_name(&e.file_name().to_string_lossy())
             })
             .filter_map(|e| e.ok());
 
@@ -217,7 +144,7 @@ impl Indexer {
             stats.files_scanned += 1;
 
             let hash = match Self::compute_file_hash(path) {
-                Ok(h) => h,
+                Ok(h) => format!("{PARSER_VERSION}:{h}"),
                 Err(_) => continue,
             };
 
@@ -244,6 +171,9 @@ impl Indexer {
             self.storage.set_file_hash(&rel_path, &hash)?;
             stats.files_indexed += 1;
         }
+
+        // Second pass: every file is saved now, so calls can be connected.
+        stats.edges_created += resolve::resolve_calls(&self.graph, &self.storage)?;
 
         Ok(stats)
     }
@@ -276,9 +206,11 @@ impl Indexer {
             metadata: None,
         });
 
-        // 2. Language-specific parsing
-        if rel_path.ends_with(".rs") {
-            rust_parser::parse_rust_file(rel_path, &content, &mut nodes, &mut edges);
+        // 2. Functions, types and calls
+        if let Some(language) = Language::from_path(rel_path) {
+            parser::parse_file(language, rel_path, &content, &mut nodes, &mut edges).map_err(
+                |e| CudotsError::ConfigError(format!("Failed to parse {}: {}", rel_path, e)),
+            )?;
         }
 
         Ok((nodes, edges))
@@ -326,6 +258,111 @@ mod tests {
         assert_eq!(stats2.files_scanned, 1);
         assert_eq!(stats2.files_indexed, 0);
         assert_eq!(stats2.files_skipped, 1);
+    }
+
+    #[test]
+    fn test_calls_are_connected_across_files_and_survive_reindex() {
+        let dir = tempdir().unwrap();
+        let storage = Arc::new(Storage::open(dir.path().join("test.db")).unwrap());
+        let graph = Arc::new(CodebaseGraph::new(storage.clone()));
+        let indexer = Indexer::new(storage, graph.clone());
+
+        fs::write(dir.path().join("math.rs"), "pub fn add_numbers() {}\n").unwrap();
+        fs::write(
+            dir.path().join("main.rs"),
+            "fn main() {\n    add_numbers();\n}\n",
+        )
+        .unwrap();
+        indexer.index_workspace(dir.path()).unwrap();
+
+        let callers = graph.get_callers("math.rs:add_numbers").unwrap();
+        assert_eq!(callers.len(), 1);
+        assert_eq!(callers[0].id, "main.rs:main");
+
+        // Only math.rs changes. The link from main.rs must come back.
+        fs::write(dir.path().join("math.rs"), "\npub fn add_numbers() {}\n").unwrap();
+        indexer.index_workspace(dir.path()).unwrap();
+
+        let callees = graph.get_callees("main.rs:main").unwrap();
+        assert_eq!(callees.len(), 1);
+        assert_eq!(callees[0].id, "math.rs:add_numbers");
+    }
+
+    #[test]
+    fn test_every_language_connects_a_call() {
+        // Each file defines `helper` and a `start` function that calls it.
+        let samples = [
+            ("a.rs", "fn helper() {}\nfn start(\n) {\n    helper();\n}\n"),
+            (
+                "a.py",
+                "def helper():\n    pass\ndef start():\n    helper()\n",
+            ),
+            (
+                "a.js",
+                "function helper() {}\nconst start = () => { helper(); };\n",
+            ),
+            (
+                "a.ts",
+                "function helper(): void {}\nfunction start(): void { helper(); }\n",
+            ),
+            (
+                "a.tsx",
+                "function helper() {}\nfunction start() { helper(); return <div />; }\n",
+            ),
+            (
+                "a.go",
+                "package a\nfunc helper() {}\nfunc start() { helper() }\n",
+            ),
+            (
+                "A.java",
+                "class A { void helper() {} void start() { helper(); } }\n",
+            ),
+            (
+                "a.c",
+                "void helper(void) {}\nvoid start(void) { helper(); }\n",
+            ),
+            (
+                "a.cpp",
+                "class A { void helper() {} void start() { this->helper(); } };\n",
+            ),
+            (
+                "a.cs",
+                "class A { void helper() {} void start() { helper(); } }\n",
+            ),
+            ("a.rb", "def helper\nend\ndef start\n  helper()\nend\n"),
+            (
+                "a.php",
+                "<?php\nfunction helper() {}\nfunction start() { helper(); }\n",
+            ),
+            ("a.swift", "func helper() {}\nfunc start() { helper() }\n"),
+            ("a.kt", "fun helper() {}\nfun start() { helper() }\n"),
+            (
+                "a.scala",
+                "object A { def helper(): Unit = {}\n def start(): Unit = { helper() } }\n",
+            ),
+        ];
+
+        for (file, source) in samples {
+            let dir = tempdir().unwrap();
+            let storage = Arc::new(Storage::in_memory().unwrap());
+            let graph = Arc::new(CodebaseGraph::new(storage.clone()));
+            fs::write(dir.path().join(file), source).unwrap();
+            Indexer::new(storage, graph.clone())
+                .index_workspace(dir.path())
+                .unwrap();
+
+            let helper = graph
+                .find_symbol("helper")
+                .unwrap()
+                .into_iter()
+                .find(|n| n.name == "helper")
+                .unwrap_or_else(|| panic!("{file}: helper was not found"));
+            let callers = graph.get_callers(&helper.id).unwrap();
+            assert!(
+                callers.iter().any(|c| c.name == "start"),
+                "{file}: start should call helper"
+            );
+        }
     }
 
     #[test]

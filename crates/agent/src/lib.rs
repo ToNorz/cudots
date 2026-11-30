@@ -155,7 +155,35 @@ impl Agent {
                 });
             }
 
-            match response.finish_reason {
+            // Some models report `stop` on a reply that asks for tools.
+            let finish_reason = match response.finish_reason {
+                FinishReason::Stop if !response.tool_calls.is_empty() => FinishReason::ToolCalls,
+                other => other,
+            };
+
+            // Providers reject a history with unanswered tool calls, so calls
+            // that will not run are answered too.
+            if finish_reason != FinishReason::ToolCalls && !response.tool_calls.is_empty() {
+                let skipped = response
+                    .tool_calls
+                    .iter()
+                    .map(|call| ToolResult {
+                        tool_call_id: call.id.clone(),
+                        name: call.name.clone(),
+                        result: serde_json::json!({
+                            "error": "Not executed: the reply did not finish normally."
+                        }),
+                    })
+                    .collect();
+                messages.push(Message {
+                    role: Role::Tool,
+                    content: "".to_string(),
+                    tool_calls: None,
+                    tool_results: Some(skipped),
+                });
+            }
+
+            match finish_reason {
                 FinishReason::Stop => {
                     if self.require_tool && !executed_tool && tool_nudges < 2 {
                         tool_nudges += 1;
@@ -405,9 +433,13 @@ Maximum repair rounds ({}) reached. Please halt further automated modification a
                 }
                 FinishReason::Length => {
                     warn!("Response reached length limit.");
+                    let mut content = response.content.unwrap_or_default();
+                    content.push_str(
+                        "\n\n---\nStopped: the reply reached the model's length limit, so the task may be unfinished.",
+                    );
                     return Ok((
                         AgentOutput {
-                            content: response.content.unwrap_or_default(),
+                            content: content.trim_start().to_string(),
                             report: tracker.format_report(),
                             summary: tracker.summary().clone(),
                         },
@@ -911,5 +943,76 @@ edition = "2021"
         });
         assert!(has_halt_or_feedback);
         assert!(out.content.contains("Stopped after repair limit"));
+    }
+
+    fn reply(finish_reason: FinishReason, with_call: bool) -> providers::CompletionResponse {
+        providers::CompletionResponse {
+            id: "r".to_string(),
+            content: Some("text".to_string()),
+            tool_calls: with_call
+                .then(|| providers::ToolCall {
+                    id: "call_1".to_string(),
+                    name: "echo".to_string(),
+                    arguments: json!({ "value": 1 }),
+                    thought_signature: None,
+                })
+                .into_iter()
+                .collect(),
+            usage: UsageMetrics {
+                input_tokens: 1,
+                output_tokens: 1,
+                cached_tokens: None,
+                total_cost_estimate: None,
+            },
+            finish_reason,
+        }
+    }
+
+    async fn converse(
+        responses: Vec<providers::CompletionResponse>,
+    ) -> (AgentOutput, Vec<Message>) {
+        let provider = Arc::new(MockProvider {
+            responses: std::sync::Mutex::new(responses),
+        });
+        let agent = Agent::new(provider, vec![Arc::new(EchoTool)], "test-model".to_string());
+        let context = ToolContext {
+            workspace_dir: ".".to_string(),
+            storage: None,
+            graph: None,
+            guard: None,
+            verifier: None,
+        };
+        agent.run_conversation(Vec::new(), &context).await.unwrap()
+    }
+
+    fn results(messages: &[Message]) -> Vec<&ToolResult> {
+        messages
+            .iter()
+            .filter_map(|message| message.tool_results.as_ref())
+            .flatten()
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn tool_calls_run_even_when_the_finish_reason_is_stop() {
+        let (_, messages) = converse(vec![
+            reply(FinishReason::Stop, true),
+            reply(FinishReason::Stop, false),
+        ])
+        .await;
+
+        assert_eq!(results(&messages).len(), 1);
+        assert_eq!(results(&messages)[0].result, json!({ "value": 1 }));
+    }
+
+    #[tokio::test]
+    async fn a_cut_off_reply_answers_its_tool_calls_and_says_so() {
+        let (output, messages) = converse(vec![reply(FinishReason::Length, true)]).await;
+
+        assert!(output.content.contains("length limit"));
+        let results = results(&messages);
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].tool_call_id, "call_1");
+        assert!(results[0].result.get("error").is_some());
     }
 }

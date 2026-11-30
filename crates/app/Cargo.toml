@@ -1,27 +1,26 @@
 [package]
-name = "cli"
+name = "app"
 version = "0.1.0"
 edition = "2021"
-default-run = "cudots"
-
-[[bin]]
-name = "cudots"
-path = "src/main.rs"
 
 [dependencies]
 cudots_core = { path = "../cudots_core" }
+agent = { path = "../agent" }
 providers = { path = "../providers" }
-storage = { path = "../storage" }
 graph = { path = "../graph" }
 indexer = { path = "../indexer" }
+context = { path = "../context" }
 tools = { path = "../tools" }
-agent = { path = "../agent" }
 safety = { path = "../safety" }
-tui = { path = "../tui" }
+storage = { path = "../storage" }
+observability = { path = "../observability" }
 verification = { path = "../verification" }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 tokio = { workspace = true }
 anyhow = { workspace = true }
-clap = { workspace = true }
-tracing-subscriber = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true }
-context = { path = "../context" }
+
+[dev-dependencies]
+tempfile = "3.27.0"
+async-trait = { workspace = true }

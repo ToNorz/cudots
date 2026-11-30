@@ -1,5 +1,7 @@
 # Cudots Implementation Plan
 
+> The CLI commands and terminal UI described below were replaced by the GPUI window (`crates/gui`) and `crates/app`.
+
 ## Phased Task List
 
 ### Phase 1: Reliable foundation (COMPLETED)
@@ -49,7 +51,7 @@
 - **Acceptance Criteria**:
   - [x] `apply_patch`, `edit_file`, and `create_file` typed editing tools are implemented.
   - [x] Safety controls and path validation (prevent path traversal / sandbox escapes in `crates/safety`).
-  - [x] Verification tools (`run_tests`, `run_build`, `inspect_diff`, `inspect_git_status` in `crates/verification`).
+  - [x] Verification tools (`verify_code`, `inspect_diff`, `inspect_git_status` in `crates/verification`).
   - [x] Loop and non-progress detection controller (`ProgressController` aborts on repeated identical tool calls).
 
 ### Phase 6: Human graph exploration (COMPLETED)
