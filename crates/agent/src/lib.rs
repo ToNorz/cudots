@@ -563,6 +563,7 @@ mod tests {
             graph: None,
             guard: None,
             verifier: None,
+            approver: None,
         };
 
         let out = agent.run("hi".to_string(), &ctx).await.unwrap();
@@ -624,6 +625,7 @@ mod tests {
             graph: None,
             guard: None,
             verifier: None,
+            approver: None,
         };
 
         let out = agent
@@ -688,6 +690,7 @@ mod tests {
             graph: None,
             guard: None,
             verifier: None,
+            approver: None,
         };
 
         let out = agent.run("commit this".to_string(), &ctx).await.unwrap();
@@ -742,6 +745,7 @@ mod tests {
             graph: None,
             guard: None,
             verifier: None,
+            approver: None,
         };
 
         let out = agent.run("run echo".to_string(), &ctx).await.unwrap();
@@ -818,6 +822,7 @@ mod tests {
             graph: None,
             guard: Some(guard),
             verifier: Some(verifier.clone()),
+            approver: None,
         };
 
         let out = agent.run("write file".to_string(), &ctx).await.unwrap();
@@ -933,6 +938,7 @@ edition = "2021"
             graph: None,
             guard: Some(guard),
             verifier: Some(verifier.clone()),
+            approver: None,
         };
 
         let (out, messages) = agent.run_conversation(vec![], &ctx).await.unwrap();
@@ -981,6 +987,7 @@ edition = "2021"
             graph: None,
             guard: None,
             verifier: None,
+            approver: None,
         };
         agent.run_conversation(Vec::new(), &context).await.unwrap()
     }

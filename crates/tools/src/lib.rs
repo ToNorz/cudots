@@ -17,6 +17,16 @@ pub struct ToolContext {
     pub graph: Option<Arc<CodebaseGraph>>,
     pub guard: Option<Arc<WorkspaceGuard>>,
     pub verifier: Option<Arc<tokio::sync::Mutex<verification::VerificationEngine>>>,
+    /// Asks a human about commands that need approval. Without one, such
+    /// commands are refused unless the guard grants full autonomy.
+    pub approver: Option<Arc<dyn CommandApprover>>,
+}
+
+/// Asks a human whether a risky command may run.
+#[async_trait]
+pub trait CommandApprover: Send + Sync {
+    /// True only if the human approved. A closed window counts as a denial.
+    async fn approve(&self, command: &str, reason: &str) -> bool;
 }
 
 #[async_trait]
@@ -681,8 +691,8 @@ impl Tool for ExecuteCommandTool {
                 CudotsError::ToolError("Missing required parameter 'command'".to_string())
             })?;
 
-        // Until the window can ask a human, only FullAutonomy may run
-        // commands that need approval; blocked commands never run.
+        // Blocked commands never run. Commands that need approval run under
+        // full autonomy, or when a human approves them.
         let full_autonomy = context
             .guard
             .as_ref()
@@ -691,9 +701,16 @@ impl Tool for ExecuteCommandTool {
             CommandRisk::Safe => {}
             CommandRisk::NeedsApproval(_) if full_autonomy => {}
             CommandRisk::NeedsApproval(reason) => {
-                return Err(CudotsError::ToolError(format!(
-                    "Command refused: it needs human approval ({reason}), and this session cannot grant it. Use a read-only command or a dedicated tool instead."
-                )));
+                let Some(approver) = &context.approver else {
+                    return Err(CudotsError::ToolError(format!(
+                        "Command refused: it needs human approval ({reason}), and this session cannot grant it. Use a read-only command or a dedicated tool instead."
+                    )));
+                };
+                if !approver.approve(command, &reason).await {
+                    return Err(CudotsError::ToolError(
+                        "The user denied this command. Do not retry it; ask the user how to proceed or use another approach.".to_string(),
+                    ));
+                }
             }
             CommandRisk::Blocked(reason) => {
                 return Err(CudotsError::ToolError(format!(
@@ -1144,6 +1161,7 @@ mod tests {
             graph: Some(graph),
             guard: None,
             verifier: None,
+            approver: None,
         };
 
         let find_tool = FindSymbolTool;
@@ -1182,6 +1200,7 @@ mod tests {
             graph: None,
             guard: Some(guard),
             verifier: None,
+            approver: None,
         };
 
         // 1. Create file
@@ -1235,6 +1254,7 @@ mod tests {
             graph: None,
             guard: Some(guard),
             verifier: None,
+            approver: None,
         };
 
         // Test ExecuteCommandTool
@@ -1282,6 +1302,7 @@ mod tests {
             graph: None,
             guard: Some(guard),
             verifier: Some(engine.clone()),
+            approver: None,
         };
 
         // 1. Run verify_code tool on empty dir (generic profile)

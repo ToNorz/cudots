@@ -3,6 +3,7 @@
 use crate::models::LoadedModels;
 use crate::provider_setup::{ActiveProvider, ConfigSource};
 use crate::EntryKind;
+use async_trait::async_trait;
 use context::ContextPipeline;
 use graph::CodebaseGraph;
 use indexer::IndexStats;
@@ -16,9 +17,9 @@ use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 use storage::Storage;
 use tokio::sync::mpsc::UnboundedReceiver;
-use tokio::sync::watch;
+use tokio::sync::{oneshot, watch};
 use tokio::task::JoinError;
-use tools::{Tool, ToolContext};
+use tools::{CommandApprover, Tool, ToolContext};
 
 const PAUSE_POLL: Duration = Duration::from_millis(80);
 
@@ -64,6 +65,38 @@ pub(crate) enum Event {
         result: Result<LoadedModels, String>,
     },
     CommandOutput(EntryKind, String),
+    /// A command waits for the user to approve or deny it.
+    ApprovalRequested(PendingApproval),
+}
+
+/// A command waiting for the user. Dropping it without an answer denies it.
+pub(crate) struct PendingApproval {
+    pub(crate) command: String,
+    pub(crate) reason: String,
+    pub(crate) reply: oneshot::Sender<bool>,
+}
+
+/// Forwards approval requests from tools to the session and waits for the
+/// user's answer.
+struct SessionApprover {
+    events: Sender<Event>,
+}
+
+#[async_trait]
+impl CommandApprover for SessionApprover {
+    async fn approve(&self, command: &str, reason: &str) -> bool {
+        let (reply, answer) = oneshot::channel();
+        let request = PendingApproval {
+            command: command.to_string(),
+            reason: reason.to_string(),
+            reply,
+        };
+        if self.events.send(Event::ApprovalRequested(request)).is_err() {
+            return false;
+        }
+        // An error means the session dropped the request: deny.
+        answer.await.unwrap_or(false)
+    }
 }
 
 /// Flags shared between the session and its running turn.
@@ -208,6 +241,9 @@ impl Worker {
             graph: Some(self.graph.clone()),
             guard: Some(self.guard.clone()),
             verifier,
+            approver: Some(Arc::new(SessionApprover {
+                events: self.events.clone(),
+            })),
         }
     }
 }

@@ -153,6 +153,7 @@ impl Composer {
             Status::Idle => return None,
             Status::Reasoning => indicator("thinking".into(), cx),
             Status::ExecutingTool(name) => indicator(format!("running {name}"), cx),
+            Status::AwaitingApproval => self.render_approval(cx)?,
             Status::Paused => h_flex()
                 .items_center()
                 .gap_2()
@@ -164,6 +165,57 @@ impl Composer {
                 .px_2()
                 .text_sm()
                 .text_color(cx.theme().muted_foreground),
+        )
+    }
+
+    /// The command the agent wants to run, with Approve and Deny buttons.
+    fn render_approval(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let request = self.session.read(cx).pending_approval()?;
+        let theme = cx.theme();
+        let answer = |approved: bool| {
+            cx.listener(move |this: &mut Self, _, _, cx| {
+                this.session.update(cx, |session, cx| {
+                    session.answer_approval(approved);
+                    cx.notify();
+                });
+            })
+        };
+        Some(
+            v_flex()
+                .gap_1()
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap_2()
+                        .child(dots::dot(7., theme.warning))
+                        .child(format!("Run this command? {}", request.reason)),
+                )
+                .child(
+                    div()
+                        .pl_4()
+                        .font_family(theme.mono_font_family.clone())
+                        .text_color(theme.foreground)
+                        .child(request.command),
+                )
+                .child(
+                    h_flex()
+                        .pl_4()
+                        .gap_2()
+                        .child(
+                            Button::new("approve")
+                                .small()
+                                .primary()
+                                .label("Approve")
+                                .on_click(answer(true)),
+                        )
+                        .child(
+                            Button::new("deny")
+                                .small()
+                                .outline()
+                                .label("Deny")
+                                .on_click(answer(false)),
+                        ),
+                ),
         )
     }
 

@@ -290,6 +290,7 @@ impl Session {
                 Status::Idle => "idle".to_string(),
                 Status::Reasoning => "reasoning".to_string(),
                 Status::ExecutingTool(tool) => tool,
+                Status::AwaitingApproval => "awaiting approval".to_string(),
                 Status::Paused => "paused".to_string(),
             };
             let text = format!(

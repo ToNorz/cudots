@@ -28,7 +28,7 @@ use storage::Storage;
 use tokio::runtime::Runtime;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
-use worker::{crash_message, Controls, Event, Worker};
+use worker::{crash_message, Controls, Event, PendingApproval, Worker};
 
 pub use observability::UsageSummary;
 pub use recents::{forget_project, recent_projects, remember_project};
@@ -63,7 +63,17 @@ pub enum Status {
     Idle,
     Reasoning,
     ExecutingTool(String),
+    /// A command waits for [`Session::answer_approval`].
+    AwaitingApproval,
     Paused,
+}
+
+/// A shell command the agent wants to run, shown to the user for a decision.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApprovalRequest {
+    pub command: String,
+    /// Why the safety policy did not let it run on its own.
+    pub reason: String,
 }
 
 pub struct ProviderChoice {
@@ -138,6 +148,8 @@ pub struct Session {
     queue: VecDeque<String>,
     /// What the running turn is doing. `None` when no turn is running.
     turn: Option<Status>,
+    /// The command the running turn waits on, if any.
+    approval: Option<PendingApproval>,
     controls: Arc<Controls>,
 
     indexing: Arc<watch::Sender<bool>>,
@@ -180,7 +192,8 @@ impl Session {
         std::fs::create_dir_all(&cudots_dir)?;
         let storage = Arc::new(Storage::open(cudots_dir.join("graph.db"))?);
         let graph = Arc::new(CodebaseGraph::new(storage.clone()));
-        let guard = Arc::new(WorkspaceGuard::new(&root, PermissionLevel::FullAutonomy)?);
+        // Commands outside the read-only allowlist ask the user first.
+        let guard = Arc::new(WorkspaceGuard::new(&root, PermissionLevel::WorkspaceWrite)?);
 
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
@@ -227,6 +240,7 @@ impl Session {
             active,
             queue: VecDeque::new(),
             turn: None,
+            approval: None,
             controls,
             indexing,
             loading_models: false,
@@ -351,7 +365,40 @@ impl Session {
                 }
             }
             Event::CommandOutput(kind, content) => self.push(kind, content),
+            Event::ApprovalRequested(request) => {
+                self.system(format!(
+                    "Approval needed: `{}` ({})",
+                    request.command, request.reason
+                ));
+                self.turn = Some(Status::AwaitingApproval);
+                // A turn runs one tool at a time, so a previous request is
+                // already answered; replacing it would deny it.
+                self.approval = Some(request);
+            }
         }
+    }
+
+    /// The command waiting for the user's decision, if any.
+    pub fn pending_approval(&self) -> Option<ApprovalRequest> {
+        self.approval.as_ref().map(|request| ApprovalRequest {
+            command: self.secrets.redact(request.command.clone()),
+            reason: request.reason.clone(),
+        })
+    }
+
+    /// Approves or denies the pending command. Does nothing if none is pending.
+    pub fn answer_approval(&mut self, approved: bool) {
+        let Some(request) = self.approval.take() else {
+            return;
+        };
+        // An error means the turn already ended, so nobody is waiting.
+        let _ = request.reply.send(approved);
+        self.system(if approved { "Approved." } else { "Denied." }.to_string());
+        self.turn = Some(if approved {
+            Status::ExecutingTool("execute_command".to_string())
+        } else {
+            Status::Reasoning
+        });
     }
 
     /// Sends a prompt or slash command. Prompts are queued while the agent is busy.

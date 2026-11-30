@@ -92,6 +92,8 @@ fn shows(session: &Session, text: &str) -> bool {
 enum Reply {
     Text(&'static str),
     Tool(&'static str),
+    /// Calls `execute_command` with this command line.
+    Command(&'static str),
     Fail(String),
     Panic,
 }
@@ -126,6 +128,16 @@ impl Provider for Script {
                     id: "call_1".to_string(),
                     name: name.to_string(),
                     arguments: serde_json::json!({}),
+                    thought_signature: None,
+                }],
+                FinishReason::ToolCalls,
+            ),
+            Some(Reply::Command(command)) => (
+                None,
+                vec![ToolCall {
+                    id: "call_1".to_string(),
+                    name: "execute_command".to_string(),
+                    arguments: serde_json::json!({ "command": command }),
                     thought_signature: None,
                 }],
                 FinishReason::ToolCalls,
@@ -422,6 +434,67 @@ fn history_is_kept_and_tools_are_offered_for_workspace_tasks() {
     assert!(!requests[1].tools.is_empty());
     assert_eq!(requests[1].tool_choice, providers::ToolChoice::Required);
     assert!(requests[1].messages.iter().any(|m| m.content == "Hi"));
+}
+
+/// Runs one turn whose command needs approval and answers it.
+fn answer_command_approval(approved: bool) -> (Fixture, Session, Arc<Script>) {
+    let fixture = Fixture::configured();
+    let mut session = fixture.open();
+    let provider = script(
+        &mut session,
+        vec![Reply::Command("touch made.txt"), Reply::Text("Done")],
+    );
+
+    session.submit("yes");
+    wait_until(&mut session, |s| s.pending_approval().is_some());
+    assert_eq!(session.status(), Status::AwaitingApproval);
+    let request = session.pending_approval().unwrap();
+    assert_eq!(request.command, "touch made.txt");
+
+    session.answer_approval(approved);
+    wait_until(&mut session, idle);
+    assert!(session.pending_approval().is_none());
+    (fixture, session, provider)
+}
+
+#[test]
+fn an_approved_command_runs() {
+    let (fixture, _session, _) = answer_command_approval(true);
+    assert!(fixture.dir.path().join("made.txt").exists());
+}
+
+#[test]
+fn a_denied_command_does_not_run_and_the_model_is_told() {
+    let (fixture, session, provider) = answer_command_approval(false);
+    assert!(!fixture.dir.path().join("made.txt").exists());
+    assert!(shows(&session, "Denied."));
+    let requests = provider.requests.lock().unwrap();
+    let told = requests[1].messages.iter().any(|m| {
+        m.tool_results.iter().flatten().any(|r| {
+            r.result["error"]
+                .as_str()
+                .is_some_and(|e| e.contains("denied"))
+        })
+    });
+    assert!(told, "the model should see the denial");
+}
+
+#[test]
+fn a_blocked_command_never_asks_and_never_runs() {
+    let fixture = Fixture::configured();
+    let mut session = fixture.open();
+    script(
+        &mut session,
+        vec![
+            Reply::Command("touch made.txt; sudo ls"),
+            Reply::Text("Done"),
+        ],
+    );
+
+    session.submit("yes");
+    wait_until(&mut session, idle);
+    assert!(session.pending_approval().is_none());
+    assert!(!fixture.dir.path().join("made.txt").exists());
 }
 
 #[test]
