@@ -32,6 +32,21 @@ Check the implementation before trusting a checkbox here.
 - [ ] Graph view in the code graph panel: the selected symbol in the middle,
   callers on the left, callees on the right, edges drawn between them; click
   a node to re-center. List view stays available.
+- [x] Overview in the code graph panel: a drill-down map that shows one level
+  at a time (project → directories → files → symbols, `graph::Scope` /
+  `GraphAnalysis::scope_view`). Calls between everything inside two nodes
+  are summed into one arrow, single-child directories are skipped, and at
+  most 120 nodes are drawn (the rest fold into "more"), so it stays readable
+  on large repos (100k symbols: root in ~70 ms, a level in ~10 ms, release
+  build). Calls that leave the current level go to dotted "outside" nodes
+  ringing it (the nearest directory or file both sides don't share, up to
+  24, the rest folded into "elsewhere"), with dotted arrows; clicking one
+  goes there. Breadcrumbs go back up, a symbol opens the caller/callee view.
+  Unreferenced counts show as red badges on directories and files. Plus lists of
+  unreferenced symbols, unreferenced files, multi-referenced symbols (3+
+  distinct callers) and "unclear" symbols (name is called but the indexer
+  could not resolve it). Compiles and is unit-tested, not yet checked by eye
+  in the running window.
 
 ## Model picker shows only usable models (DONE)
 
