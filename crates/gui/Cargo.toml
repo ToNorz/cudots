@@ -1,0 +1,14 @@
+[package]
+name = "gui"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "cudots"
+path = "src/main.rs"
+
+[dependencies]
+app = { path = "../app" }
+graph = { path = "../graph" }
+gpui-kit = { version = "0.11.0", features = ["syntect"] }
+anyhow = { workspace = true }

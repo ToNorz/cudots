@@ -79,8 +79,8 @@ impl Verifier {
         Ok(CommandOutput {
             success: output.status.success(),
             exit_code: output.status.code(),
-            stdout: Self::truncate_output(&stdout, 5000),
-            stderr: Self::truncate_output(&stderr, 5000),
+            stdout: SandboxRunner::truncate_output(&stdout, 5000),
+            stderr: SandboxRunner::truncate_output(&stderr, 5000),
             duration_ms,
         })
     }
@@ -96,22 +96,6 @@ impl Verifier {
         let (shell, flag) = ("sh", "-c");
 
         Self::run_command(shell, &[flag, command_line], working_dir, timeout_secs).await
-    }
-
-    pub async fn run_tests(
-        working_dir: &Path,
-        filter: Option<&str>,
-    ) -> Result<CommandOutput, CudotsError> {
-        let mut args = vec!["test"];
-        if let Some(f) = filter {
-            args.push("--");
-            args.push(f);
-        }
-        Self::run_command("cargo", &args, working_dir, 60).await
-    }
-
-    pub async fn run_build(working_dir: &Path) -> Result<CommandOutput, CudotsError> {
-        Self::run_command("cargo", &["check"], working_dir, 60).await
     }
 
     pub async fn git_status(working_dir: &Path) -> Result<CommandOutput, CudotsError> {
@@ -163,20 +147,6 @@ impl Verifier {
     ) -> Result<CommandOutput, CudotsError> {
         let count_str = format!("-n{}", max_count.max(1));
         Self::run_command("git", &["log", "--oneline", &count_str], working_dir, 15).await
-    }
-
-    fn truncate_output(text: &str, max_chars: usize) -> String {
-        if text.len() <= max_chars {
-            text.to_string()
-        } else {
-            let half = max_chars / 2;
-            format!(
-                "{}\n\n[... Truncated {} bytes ...]\n\n{}",
-                &text[..half],
-                text.len() - max_chars,
-                &text[text.len() - half..]
-            )
-        }
     }
 }
 

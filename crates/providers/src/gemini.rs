@@ -1,6 +1,6 @@
 use crate::{
-    CompletionRequest, CompletionResponse, FinishReason, ModelInfo, Provider, ProviderCapabilities,
-    Role, ToolCall, UsageMetrics,
+    CompletionRequest, CompletionResponse, FinishReason, ModelAccess, ModelInfo, Provider,
+    ProviderCapabilities, Role, ToolCall, UsageMetrics,
 };
 use async_trait::async_trait;
 use cudots_core::errors::CudotsError;
@@ -473,6 +473,40 @@ impl Provider for GeminiProvider {
 
         let id = uuid::Uuid::new_v4().to_string();
         parse_gemini_response(data, &id)
+    }
+
+    /// Sends a one-token request. The key goes in a header, not the URL, so
+    /// it cannot leak through an error message.
+    ///
+    /// Google refuses a model within a second, while thinking models can take
+    /// half a minute to produce even one token. So a request still running
+    /// after a few seconds was accepted, and counts as available.
+    async fn check_model_access(&self, model: &str) -> ModelAccess {
+        let model = model.strip_prefix("models/").unwrap_or(model);
+        let base = self
+            .base_url
+            .as_deref()
+            .unwrap_or("https://generativelanguage.googleapis.com/v1beta");
+        let body = serde_json::json!({
+            "contents": [{ "parts": [{ "text": "hi" }] }],
+            "generationConfig": { "maxOutputTokens": 1 },
+        });
+        let response = self
+            .client
+            .post(format!("{base}/models/{model}:generateContent"))
+            .header("x-goog-api-key", &self.api_key)
+            .timeout(std::time::Duration::from_secs(8))
+            .json(&body)
+            .send()
+            .await;
+        let response = match response {
+            Ok(response) => response,
+            Err(err) if err.is_timeout() && !err.is_connect() => return ModelAccess::Available,
+            Err(_) => return ModelAccess::Unknown,
+        };
+        let status = response.status().as_u16();
+        let text = response.text().await.unwrap_or_default();
+        crate::model_list::gemini_model_access(status, &text)
     }
 
     async fn list_models(&self) -> Result<Vec<ModelInfo>, CudotsError> {

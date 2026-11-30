@@ -278,13 +278,21 @@ impl SandboxRunner {
         if text.len() <= max_bytes {
             text.to_string()
         } else {
-            let half = max_bytes / 2;
-            let start = &text[..half];
-            let end = &text[text.len().saturating_sub(half)..];
+            // Cut between characters: slicing inside one would crash.
+            let mut head = max_bytes / 2;
+            while !text.is_char_boundary(head) {
+                head -= 1;
+            }
+            let mut tail = text.len() - max_bytes / 2;
+            while !text.is_char_boundary(tail) {
+                tail += 1;
+            }
+            let start = &text[..head];
+            let end = &text[tail..];
             format!(
                 "{}\n\n[... Truncated {} bytes for bounded resource limits ...]\n\n{}",
                 start,
-                text.len() - max_bytes,
+                tail - head,
                 end
             )
         }

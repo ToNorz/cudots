@@ -172,6 +172,17 @@ impl Storage {
         Ok(())
     }
 
+    pub fn delete_edges_by_provenance(&self, provenance: &str) -> Result<(), CudotsError> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "DELETE FROM edges WHERE provenance = ?1",
+            params![provenance],
+        )
+        .map_err(|e| CudotsError::ConfigError(format!("Error deleting edges: {}", e)))?;
+
+        Ok(())
+    }
+
     pub fn get_file_hash(&self, path: &str) -> Result<Option<String>, CudotsError> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn

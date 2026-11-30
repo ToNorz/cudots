@@ -2,7 +2,8 @@ use async_trait::async_trait;
 use cudots_core::errors::CudotsError;
 use graph::CodebaseGraph;
 use providers::ToolDefinition;
-use safety::WorkspaceGuard;
+use safety::command_policy::{classify, CommandRisk};
+use safety::{PermissionLevel, WorkspaceGuard};
 use serde_json::Value;
 use std::fs;
 use std::path::Path;
@@ -16,6 +17,16 @@ pub struct ToolContext {
     pub graph: Option<Arc<CodebaseGraph>>,
     pub guard: Option<Arc<WorkspaceGuard>>,
     pub verifier: Option<Arc<tokio::sync::Mutex<verification::VerificationEngine>>>,
+    /// Asks a human about commands that need approval. Without one, such
+    /// commands are refused unless the guard grants full autonomy.
+    pub approver: Option<Arc<dyn CommandApprover>>,
+}
+
+/// Asks a human whether a risky command may run.
+#[async_trait]
+pub trait CommandApprover: Send + Sync {
+    /// True only if the human approved. A closed window counts as a denial.
+    async fn approve(&self, command: &str, reason: &str) -> bool;
 }
 
 #[async_trait]
@@ -467,98 +478,6 @@ impl Tool for ApplyPatchTool {
     }
 }
 
-// 7. RunTestsTool
-pub struct RunTestsTool;
-
-#[async_trait]
-impl Tool for RunTestsTool {
-    fn name(&self) -> &'static str {
-        "run_tests"
-    }
-
-    fn definition(&self) -> ToolDefinition {
-        ToolDefinition {
-            name: self.name().to_string(),
-            description: "Execute cargo tests in the workspace with optional filter".to_string(),
-            parameters: serde_json::json!({
-                "type": "object",
-                "properties": {
-                    "filter": { "type": "string", "description": "Optional test name filter" }
-                }
-            }),
-        }
-    }
-
-    async fn execute(&self, args: Value, context: &ToolContext) -> Result<Value, CudotsError> {
-        let filter = args.get("filter").and_then(|v| v.as_str());
-        let workspace_path = Path::new(&context.workspace_dir);
-        let output = Verifier::run_tests(workspace_path, filter).await?;
-
-        Ok(serde_json::to_value(output).unwrap())
-    }
-}
-
-// 14. BashTool
-pub struct BashTool;
-
-#[async_trait]
-impl Tool for BashTool {
-    fn name(&self) -> &'static str {
-        "bash"
-    }
-
-    fn definition(&self) -> ToolDefinition {
-        ToolDefinition {
-            name: self.name().to_string(),
-            description: "Run one shell command in the workspace. Call this tool by the name bash. Parameter name is command (cmd is also accepted). Use it for git push and any shell command that is not a local commit.".to_string(),
-            parameters: serde_json::json!({
-                "type": "object",
-                "properties": {
-                    "command": {
-                        "type": "string",
-                        "description": "Shell command line to execute"
-                    },
-                    "timeout_secs": {
-                        "type": "integer",
-                        "description": "Timeout in seconds (default 60)"
-                    }
-                },
-                "required": ["command"]
-            }),
-        }
-    }
-
-    async fn execute(&self, args: Value, context: &ToolContext) -> Result<Value, CudotsError> {
-        let exec = ExecuteCommandTool;
-        exec.execute(args, context).await
-    }
-}
-
-// 8. RunBuildTool
-pub struct RunBuildTool;
-
-#[async_trait]
-impl Tool for RunBuildTool {
-    fn name(&self) -> &'static str {
-        "run_build"
-    }
-
-    fn definition(&self) -> ToolDefinition {
-        ToolDefinition {
-            name: self.name().to_string(),
-            description: "Run cargo check / build verification in the workspace".to_string(),
-            parameters: serde_json::json!({ "type": "object", "properties": {} }),
-        }
-    }
-
-    async fn execute(&self, _args: Value, context: &ToolContext) -> Result<Value, CudotsError> {
-        let workspace_path = Path::new(&context.workspace_dir);
-        let output = Verifier::run_build(workspace_path).await?;
-
-        Ok(serde_json::to_value(output).unwrap())
-    }
-}
-
 // 9. InspectGitStatusTool
 pub struct InspectGitStatusTool;
 
@@ -628,7 +547,7 @@ impl Tool for GitCommitTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: self.name().to_string(),
-            description: "Stage and create a local git commit. Call this tool by the name git_commit. Parameter name is message (msg is also accepted). This does not push. After it succeeds, push with execute_command or bash, command \"git push\"."
+            description: "Stage and create a local git commit. Call this tool by the name git_commit. Parameter name is message (msg is also accepted). This does not push. After it succeeds, push with execute_command, command \"git push\"."
                 .to_string(),
             parameters: serde_json::json!({
                 "type": "object",
@@ -772,6 +691,34 @@ impl Tool for ExecuteCommandTool {
                 CudotsError::ToolError("Missing required parameter 'command'".to_string())
             })?;
 
+        // Blocked commands never run. Commands that need approval run under
+        // full autonomy, or when a human approves them.
+        let full_autonomy = context
+            .guard
+            .as_ref()
+            .is_some_and(|g| g.permission_level() == PermissionLevel::FullAutonomy);
+        match classify(command) {
+            CommandRisk::Safe => {}
+            CommandRisk::NeedsApproval(_) if full_autonomy => {}
+            CommandRisk::NeedsApproval(reason) => {
+                let Some(approver) = &context.approver else {
+                    return Err(CudotsError::ToolError(format!(
+                        "Command refused: it needs human approval ({reason}), and this session cannot grant it. Use a read-only command or a dedicated tool instead."
+                    )));
+                };
+                if !approver.approve(command, &reason).await {
+                    return Err(CudotsError::ToolError(
+                        "The user denied this command. Do not retry it; ask the user how to proceed or use another approach.".to_string(),
+                    ));
+                }
+            }
+            CommandRisk::Blocked(reason) => {
+                return Err(CudotsError::ToolError(format!(
+                    "Command blocked by safety policy: {reason}. Do not retry it or a variation of it."
+                )));
+            }
+        }
+
         let timeout_secs = args
             .get("timeout_secs")
             .and_then(|v| v.as_u64())
@@ -871,7 +818,7 @@ impl Tool for GetCallersTool {
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {
-                    "symbol_id": { "type": "string", "description": "Symbol ID (e.g. path:function_name)" }
+                    "symbol_id": { "type": "string", "description": "Symbol ID from find_symbol (e.g. path:function_name or path:Type::method)" }
                 },
                 "required": ["symbol_id"]
             }),
@@ -915,7 +862,7 @@ impl Tool for GetCalleesTool {
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {
-                    "symbol_id": { "type": "string", "description": "Symbol ID (e.g. path:function_name)" }
+                    "symbol_id": { "type": "string", "description": "Symbol ID from find_symbol (e.g. path:function_name or path:Type::method)" }
                 },
                 "required": ["symbol_id"]
             }),
@@ -1148,14 +1095,11 @@ pub fn default_tools() -> Vec<Arc<dyn Tool>> {
         Arc::new(CreateFileTool),
         Arc::new(EditFileTool),
         Arc::new(ApplyPatchTool),
-        Arc::new(RunTestsTool),
-        Arc::new(RunBuildTool),
         Arc::new(InspectGitStatusTool),
         Arc::new(InspectDiffTool),
         Arc::new(GitCommitTool),
         Arc::new(GitLogTool),
         Arc::new(ExecuteCommandTool),
-        Arc::new(BashTool),
         Arc::new(GetProjectOverviewTool),
         Arc::new(FindSymbolTool),
         Arc::new(GetCallersTool),
@@ -1217,6 +1161,7 @@ mod tests {
             graph: Some(graph),
             guard: None,
             verifier: None,
+            approver: None,
         };
 
         let find_tool = FindSymbolTool;
@@ -1255,6 +1200,7 @@ mod tests {
             graph: None,
             guard: Some(guard),
             verifier: None,
+            approver: None,
         };
 
         // 1. Create file
@@ -1308,6 +1254,7 @@ mod tests {
             graph: None,
             guard: Some(guard),
             verifier: None,
+            approver: None,
         };
 
         // Test ExecuteCommandTool
@@ -1355,6 +1302,7 @@ mod tests {
             graph: None,
             guard: Some(guard),
             verifier: Some(engine.clone()),
+            approver: None,
         };
 
         // 1. Run verify_code tool on empty dir (generic profile)

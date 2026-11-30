@@ -1,3 +1,5 @@
+pub mod command_policy;
+
 use cudots_core::errors::CudotsError;
 use std::fs;
 use std::path::{Component, Path, PathBuf};

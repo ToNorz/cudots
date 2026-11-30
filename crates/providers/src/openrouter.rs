@@ -358,35 +358,64 @@ impl Provider for OpenRouterProvider {
     }
 
     async fn list_models(&self) -> Result<Vec<ModelInfo>, CudotsError> {
-        let url = crate::model_list::chat_models_url(&self.base_url);
-        let res = self
-            .client
-            .get(&url)
-            .header("Authorization", format!("Bearer {}", self.api_key))
-            .send()
-            .await
-            .map_err(|err| {
+        // `/models` is the public catalog. `/models/user` is the subset this
+        // key can call. Do not fall back to the public list.
+        let mut url = crate::model_list::openrouter_user_models_request_url(&self.base_url);
+        let today = crate::model_list::utc_today();
+        let mut models = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+
+        for _ in 0..20 {
+            if !seen.insert(url.clone()) {
+                break;
+            }
+            let res = self
+                .client
+                .get(&url)
+                .header("Authorization", format!("Bearer {}", self.api_key))
+                .send()
+                .await
+                .map_err(|err| {
+                    CudotsError::ProviderError(crate::model_list::brief_provider_message(
+                        &err.to_string(),
+                        &self.api_key,
+                    ))
+                })?;
+
+            let status = res.status();
+            let body = res.text().await.map_err(|err| {
                 CudotsError::ProviderError(crate::model_list::brief_provider_message(
                     &err.to_string(),
                     &self.api_key,
                 ))
             })?;
-
-        let status = res.status();
-        let body = res.text().await.map_err(|err| {
-            CudotsError::ProviderError(crate::model_list::brief_provider_message(
-                &err.to_string(),
-                &self.api_key,
-            ))
-        })?;
-        if !status.is_success() {
-            return Err(CudotsError::ProviderError(format!(
-                "OpenRouter model list failed (HTTP {}): {}",
-                status.as_u16(),
-                crate::model_list::brief_provider_message(&body, &self.api_key)
-            )));
+            if !status.is_success() {
+                let message = format!(
+                    "OpenRouter model list failed (HTTP {}): {}",
+                    status.as_u16(),
+                    crate::model_list::brief_provider_message(&body, &self.api_key)
+                );
+                if models.is_empty() {
+                    return Err(CudotsError::ProviderError(message));
+                }
+                break;
+            }
+            let page = match crate::model_list::parse_openrouter_model_page(&body, &today) {
+                Ok(page) => page,
+                Err(err) if models.is_empty() => return Err(err),
+                Err(_) => break,
+            };
+            models.extend(page.models);
+            let Some(next) = page.next else {
+                break;
+            };
+            let Some(next_url) = crate::model_list::resolve_next_url(&url, &next) else {
+                break;
+            };
+            url = crate::model_list::with_text_output_modality(next_url);
         }
-        crate::model_list::parse_openrouter_models(&body)
+
+        Ok(crate::model_list::dedupe_models(models))
     }
 }
 
