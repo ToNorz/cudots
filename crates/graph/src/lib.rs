@@ -1,3 +1,12 @@
+mod analysis;
+mod scope;
+
+pub use analysis::{
+    analyze, FileGraph, FileLink, GraphAnalysis, NodeGraph, NodeLink, Referenced,
+    MULTI_REFERENCE_MIN,
+};
+pub use scope::{ChildKind, Scope, ScopeChild, ScopeLink, ScopeView, OUTSIDE_MAX, SCOPE_MAX};
+
 use cudots_core::errors::CudotsError;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashSet, VecDeque};
